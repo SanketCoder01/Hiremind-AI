@@ -11,3 +11,7 @@ _to_delete/
 Thumbs.db
 _backup_before_new_features/
 !.env.mobile.example
+
+# Firebase service account (secret) — never commit
+*service-account*.json
+firebase-adminsdk*.json

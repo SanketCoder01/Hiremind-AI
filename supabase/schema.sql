@@ -411,6 +411,16 @@ ALTER TABLE hiremind.email_outbox ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE hiremind.contact_messages ENABLE ROW LEVEL SECURITY;
 
+CREATE TABLE IF NOT EXISTS hiremind.device_tokens (
+  token TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES hiremind.users(id) ON DELETE CASCADE,
+  platform TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_device_tokens_user ON hiremind.device_tokens(user_id);
+ALTER TABLE hiremind.device_tokens ENABLE ROW LEVEL SECURITY;
+
 -- Realtime: signed-in users may receive only their own notifications / conversations / messages.
 
 GRANT USAGE ON SCHEMA hiremind TO authenticated;

@@ -9,6 +9,7 @@ import { INDIAN_STATES, SKILLS, SKILL_CATEGORIES, CITY_STATE, STATE_REGION } fro
 import { sendStoredFile } from '../lib/files.js';
 import { config } from '../config.js';
 import { status } from '../status.js';
+import { pushConfigured, removeDeviceToken, saveDeviceToken } from '../lib/push.js';
 
 // ---------- Public ----------
 export const publicRouter = Router();
@@ -16,7 +17,7 @@ export const publicRouter = Router();
 publicRouter.get(
   '/health',
   ah(async (_req, res) => {
-    res.json({ ok: status.ready, ready: status.ready, error: status.error, storageError: status.storageError, db: config.db.client, storage: config.supabase.url && config.supabase.secretKey ? 'supabase' : 'local', realtime: !!(config.supabase.url && config.supabase.publishableKey), llm: llmInfo(), email: config.smtp.host ? 'smtp' : 'outbox' });
+    res.json({ ok: status.ready, ready: status.ready, error: status.error, storageError: status.storageError, db: config.db.client, storage: config.supabase.url && config.supabase.secretKey ? 'supabase' : 'local', realtime: !!(config.supabase.url && config.supabase.publishableKey), push: pushConfigured(), llm: llmInfo(), email: config.smtp.host ? 'smtp' : 'outbox' });
   })
 );
 
@@ -127,6 +128,29 @@ notificationsRouter.delete(
     const db = await getDb();
     const out = await db.run(`DELETE FROM notifications WHERE id = $1 AND user_id = $2`, [req.params.id, uid(req)]);
     if (!out.changes) throw new HttpError(404, 'Notification not found');
+    res.json({ ok: true });
+  })
+);
+
+// ---------- Phones registered for push notifications (mobile app) ----------
+export const devicesRouter = Router();
+devicesRouter.use(requireAuth);
+const deviceBody = z.object({ token: z.string().trim().min(20).max(4096), platform: z.enum(['android', 'ios', 'web']).default('android') });
+
+devicesRouter.post(
+  '/',
+  ah(async (req, res) => {
+    const b = deviceBody.parse(req.body);
+    await saveDeviceToken(uid(req), b.token, b.platform);
+    res.json({ ok: true, push: pushConfigured() });
+  })
+);
+
+devicesRouter.delete(
+  '/',
+  ah(async (req, res) => {
+    const b = deviceBody.pick({ token: true }).parse(req.body);
+    await removeDeviceToken(uid(req), b.token);
     res.json({ ok: true });
   })
 );

@@ -154,6 +154,7 @@ Tested: 14 automated tests (`npm test` in `server/`), and a load test with 5,000
 
 ## 12. Mobile app (Android & iOS)
 
-The website is also packaged as the **Hiremind AI** app with Capacitor (`client/android`, `client/ios`).
-Set the live server address in `client/.env.mobile`, then run `npm run android` inside `client`.
-Full step-by-step guide: [MOBILE_APP.md](MOBILE_APP.md).
+A separate phone app lives in **`mobile/`** — its own mobile design (tab bar, swipe-back, bottom sheets,
+pull-to-refresh, animations) for both candidates and recruiters, using the same server and Supabase.
+Rename `mobile/env.example.txt` to `mobile/.env` with your live server address, then run `npm run android`
+inside `mobile`. Full guide: [MOBILE_APP.md](MOBILE_APP.md).

@@ -11,6 +11,7 @@ export const TABLES = [
   'users', 'candidate_profiles', 'recruiter_profiles', 'education', 'skills', 'projects', 'internships', 'certifications',
   'candidate_preferences', 'jds', 'jd_analyses', 'shortlists', 'match_results', 'evidence_records', 'status_history',
   'interviews', 'notifications', 'activities', 'recruiter_notes', 'conversations', 'messages', 'email_outbox', 'contact_messages',
+  'device_tokens',
 ];
 
 export const SCHEMA = `
@@ -339,6 +340,16 @@ CREATE TABLE IF NOT EXISTS contact_messages (
   message TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
+
+-- Phones registered for push notifications (Firebase Cloud Messaging tokens from the mobile app).
+CREATE TABLE IF NOT EXISTS device_tokens (
+  token TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  platform TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_device_tokens_user ON device_tokens(user_id);
 `;
 
 /**

@@ -12,7 +12,7 @@ import { status } from './status.js';
 import authRoutes from './routes/auth.js';
 import candidateRoutes from './routes/candidate.js';
 import recruiterRoutes from './routes/recruiter.js';
-import { notificationsRouter, publicRouter } from './routes/common.js';
+import { devicesRouter, notificationsRouter, publicRouter } from './routes/common.js';
 import messageRoutes from './routes/messages.js';
 import adminRoutes from './routes/admin.js';
 
@@ -96,6 +96,7 @@ export function createApp() {
   app.use('/api/candidate', candidateRoutes);
   app.use('/api/recruiter', recruiterRoutes);
   app.use('/api/notifications', notificationsRouter);
+  app.use('/api/devices', devicesRouter);
   app.use('/api/messages', messageRoutes);
   app.use('/api/admin', adminRoutes);
   app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));

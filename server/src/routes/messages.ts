@@ -11,6 +11,7 @@ import { getDb, id, now } from '../db/index.js';
 import { ah, HttpError } from '../lib/http.js';
 import { requireAuth, uid, type AuthedRequest } from '../middleware/auth.js';
 import { pushToUser } from '../lib/supabase.js';
+import { sendPush } from '../lib/push.js';
 import { notify } from '../services/notify.js';
 
 const r = Router();
@@ -154,14 +155,17 @@ export async function sendMessage(convId: string, from: string, to: string, body
   await db.run(`UPDATE conversations SET last_message_at = $1 WHERE id = $2`, [ts, convId]);
   // Email + in-app notification only when the recipient has no other unread messages in this thread (avoids spam).
   const unread = await db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM messages WHERE conversation_id = $1 AND sender_id = $2 AND read_at IS NULL`, [convId, from]);
+  const sender = (req as AuthedRequest).user;
+  let fromLabel = sender.name;
+  if (sender.role === 'recruiter') {
+    const rp = await db.get(`SELECT company FROM recruiter_profiles WHERE user_id = $1`, [from]);
+    if (rp?.company) fromLabel = `${sender.name} (${rp.company})`;
+  }
   if (opts.forceNotify || Number(unread?.n || 0) <= 1) {
-    const sender = (req as AuthedRequest).user;
-    let fromLabel = sender.name;
-    if (sender.role === 'recruiter') {
-      const rp = await db.get(`SELECT company FROM recruiter_profiles WHERE user_id = $1`, [from]);
-      if (rp?.company) fromLabel = `${sender.name} (${rp.company})`;
-    }
     await notify(to, opts.type || (sender.role === 'recruiter' ? 'recruiter_message' : 'candidate_message'), opts.title || `New message from ${fromLabel}`, body.slice(0, 280), { conversationId: convId });
+  } else {
+    // Later messages in the same unread thread: phone push only (no e-mail, no extra list entry).
+    void sendPush(to, fromLabel, body.slice(0, 280), { type: 'message', conversationId: convId });
   }
   await pushToUser(to, 'message', { conversationId: convId });
   await pushToUser(from, 'message', { conversationId: convId });

@@ -1,6 +1,7 @@
 import { getDb, id, now, toJson } from '../db/index.js';
 import { config } from '../config.js';
 import { pushToUser } from '../lib/supabase.js';
+import { sendPush } from '../lib/push.js';
 
 export async function logActivity(userId: string, type: string, message: string, meta?: unknown) {
   const db = await getDb();
@@ -13,6 +14,8 @@ export async function notify(userId: string, type: string, title: string, body: 
     id(), userId, type, title, body, toJson(data ?? {}), now(),
   ]);
   await pushToUser(userId, 'notification', { type });
+  // Phone push (only when Firebase is configured); never delays or breaks the request.
+  void sendPush(userId, title, body, { type, ...((data as Record<string, unknown>) || {}) });
   if (opts.email) {
     const u = await db.get<{ email: string; full_name: string }>(`SELECT email, full_name FROM users WHERE id = $1`, [userId]);
     if (u) await sendEmail(u.email, `Hiremind: ${title}`, `Hi ${u.full_name},\n\n${body}\n\nOpen Hiremind to view details: ${config.clientUrl}\n\n— Hiremind`);
