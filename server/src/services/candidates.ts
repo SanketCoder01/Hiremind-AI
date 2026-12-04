@@ -1,6 +1,7 @@
 import { getDb, fromJson } from '../db/index.js';
 import type { CandidateBundle } from '../ai/types.js';
 import { regionOf } from '../ai/taxonomy.js';
+import { onCandidatesChanged } from '../lib/supabase.js';
 
 const inList = (n: number, offset = 0) => Array.from({ length: n }, (_, i) => `$${i + 1 + offset}`).join(',');
 
@@ -8,34 +9,46 @@ const inList = (n: number, offset = 0) => Array.from({ length: n }, (_, i) => `$
  * Load full candidate bundles (profile + education + skills + projects + internships +
  * certifications + preferences). Protected characteristics are intentionally NOT selected.
  */
+const CHUNK = 1000; // stay far below Postgres' 65,535 bind-parameter limit
+
+async function inChunks<T>(ids: string[], run: (ph: string, chunk: string[]) => Promise<T[]>): Promise<T[]> {
+  const out: T[] = [];
+  for (let i = 0; i < ids.length; i += CHUNK) {
+    const chunk = ids.slice(i, i + CHUNK);
+    out.push(...(await run(inList(chunk.length), chunk)));
+  }
+  return out;
+}
+
 export async function loadBundles(opts: { ids?: string[]; includeHidden?: boolean } = {}): Promise<CandidateBundle[]> {
   const db = await getDb();
   const where: string[] = [`u.role = 'candidate'`];
-  const params: unknown[] = [];
   if (!opts.includeHidden) where.push(`COALESCE(p.visibility,'visible') = 'visible'`);
+  const cols = `u.id, u.full_name, u.email, p.headline, p.summary, p.city, p.state, p.country, p.employment_status,
+            p.avatar_path, p.github_url, p.linkedin_url, p.portfolio_url, p.resume_text, p.resume_name, p.github_check`;
+  let users: any[];
+  let child: (table: string, order: string) => Promise<any[]>;
   if (opts.ids) {
     if (!opts.ids.length) return [];
-    where.push(`u.id IN (${inList(opts.ids.length)})`);
-    params.push(...opts.ids);
+    const ids = [...new Set(opts.ids)];
+    users = await inChunks(ids, (ph, chunk) => db.all(`SELECT ${cols} FROM users u LEFT JOIN candidate_profiles p ON p.user_id = u.id WHERE ${where.join(' AND ')} AND u.id IN (${ph})`, chunk));
+    users.sort((a, b) => String(a.full_name).localeCompare(String(b.full_name)));
+    const found = users.map((u) => u.id);
+    child = (table, order) => inChunks(found, (ph, chunk) => db.all(`SELECT * FROM ${table} WHERE user_id IN (${ph}) ORDER BY ${order}`, chunk));
+  } else {
+    // Whole candidate pool: filter child tables with a sub-query instead of a giant ID list.
+    users = await db.all(`SELECT ${cols} FROM users u LEFT JOIN candidate_profiles p ON p.user_id = u.id WHERE ${where.join(' AND ')} ORDER BY u.full_name`);
+    const sub = `SELECT u.id FROM users u LEFT JOIN candidate_profiles p ON p.user_id = u.id WHERE ${where.join(' AND ')}`;
+    child = (table, order) => db.all(`SELECT * FROM ${table} WHERE user_id IN (${sub}) ORDER BY ${order}`);
   }
-  const users = await db.all(
-    `SELECT u.id, u.full_name, u.email, p.headline, p.summary, p.city, p.state, p.country, p.employment_status,
-            p.avatar_path, p.github_url, p.linkedin_url, p.portfolio_url, p.resume_text, p.resume_name
-       FROM users u LEFT JOIN candidate_profiles p ON p.user_id = u.id
-      WHERE ${where.join(' AND ')}
-      ORDER BY u.full_name`,
-    params
-  );
   if (!users.length) return [];
-  const ids = users.map((u) => u.id);
-  const ph = inList(ids.length);
   const [skills, edu, projects, interns, certs, prefs] = await Promise.all([
-    db.all(`SELECT * FROM skills WHERE user_id IN (${ph}) ORDER BY created_at`, ids),
-    db.all(`SELECT * FROM education WHERE user_id IN (${ph}) ORDER BY graduation_year DESC`, ids),
-    db.all(`SELECT * FROM projects WHERE user_id IN (${ph}) ORDER BY start_date DESC`, ids),
-    db.all(`SELECT * FROM internships WHERE user_id IN (${ph}) ORDER BY start_date DESC`, ids),
-    db.all(`SELECT * FROM certifications WHERE user_id IN (${ph}) ORDER BY issue_date DESC`, ids),
-    db.all(`SELECT * FROM candidate_preferences WHERE user_id IN (${ph})`, ids),
+    child('skills', 'created_at'),
+    child('education', 'graduation_year DESC'),
+    child('projects', 'start_date DESC'),
+    child('internships', 'start_date DESC'),
+    child('certifications', 'issue_date DESC'),
+    child('candidate_preferences', 'user_id'),
   ]);
   const group = <T extends { user_id: string }>(rows: T[]) => {
     const m = new Map<string, T[]>();
@@ -51,7 +64,8 @@ export async function loadBundles(opts: { ids?: string[]; includeHidden?: boolea
       id: u.id,
       fullName: u.full_name,
       email: u.email,
-      resumeText: u.resume_text || null,
+      // Very long resumes are trimmed in memory; the full file stays downloadable.
+      resumeText: u.resume_text ? String(u.resume_text).slice(0, 30000) : null,
       resumeName: u.resume_name || null,
       headline: u.headline,
       summary: u.summary,
@@ -63,6 +77,7 @@ export async function loadBundles(opts: { ids?: string[]; includeHidden?: boolea
       githubUrl: u.github_url,
       linkedinUrl: u.linkedin_url,
       portfolioUrl: u.portfolio_url,
+      githubCheck: fromJson(u.github_check, null),
       skills: (gs.get(u.id) || []).map((s: any) => ({ id: s.id, name: s.name, category: s.category, proficiency: s.proficiency, years: Number(s.years || 0) })),
       education: (ge.get(u.id) || []).map((e: any) => ({
         id: e.id, degree: e.degree, specialization: e.specialization, institution: e.institution, university: e.university,
@@ -70,7 +85,7 @@ export async function loadBundles(opts: { ids?: string[]; includeHidden?: boolea
       })),
       projects: (gp.get(u.id) || []).map((p: any) => ({
         id: p.id, title: p.title, description: p.description, technologies: fromJson(p.technologies, []), skillsDemonstrated: fromJson(p.skills_demonstrated, []),
-        startDate: p.start_date, endDate: p.end_date, githubUrl: p.github_url, liveUrl: p.live_url, demoUrl: p.demo_url,
+        startDate: p.start_date, endDate: p.end_date, githubUrl: p.github_url, liveUrl: p.live_url, demoUrl: p.demo_url, linkCheck: fromJson(p.link_check, null),
       })),
       internships: (gi.get(u.id) || []).map((i: any) => ({
         id: i.id, organization: i.organization, role: i.role, kind: i.kind, startDate: i.start_date, endDate: i.end_date,
@@ -130,4 +145,43 @@ export function candidateCard(c: CandidateBundle) {
     workModes: c.preferences.workModes,
     preferredLocations: [...c.preferences.preferredCities, ...c.preferences.preferredStates],
   };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Shared candidate pool cache
+// Recruiter dashboards, search, matching and the assistant all need the full visible candidate
+// pool. Instead of every request reloading every candidate from the database, the pool is loaded
+// once and shared. It refreshes after any candidate change (immediately on this server) and at
+// most every POOL_TTL_MS otherwise. Concurrent requests share one load ("single flight").
+// Callers must treat the returned objects as read-only.
+// ---------------------------------------------------------------------------------------------
+const POOL_TTL_MS = Number(process.env.CANDIDATE_CACHE_SECONDS || 60) * 1000;
+let pool: { at: number; version: number; data: CandidateBundle[] } | null = null;
+let loading: Promise<CandidateBundle[]> | null = null;
+let version = 0;
+
+export function invalidateCandidatePool() {
+  version++;
+}
+
+// Any candidate change (profile edit, sign-up, placement, deletion) refreshes the cache.
+onCandidatesChanged(invalidateCandidatePool);
+
+export function candidatePoolVersion() {
+  return version;
+}
+
+export async function getCandidatePool(): Promise<CandidateBundle[]> {
+  if (pool && pool.version === version && Date.now() - pool.at < POOL_TTL_MS) return pool.data;
+  if (loading) return loading;
+  const v = version;
+  loading = loadBundles()
+    .then((data) => {
+      pool = { at: Date.now(), version: v, data };
+      return data;
+    })
+    .finally(() => {
+      loading = null;
+    });
+  return loading;
 }

@@ -1,7 +1,8 @@
 import { getDb, id, now, toJson, fromJson } from '../db/index.js';
 import { matchCandidates } from '../ai/matchingEngine.js';
 import type { JDAnalysis, MatchResult } from '../ai/types.js';
-import { loadBundles } from './candidates.js';
+import { getCandidatePool, candidatePoolVersion } from './candidates.js';
+import { matchInBackground } from './matchPool.js';
 import { logActivity } from './notify.js';
 import { HttpError } from '../lib/http.js';
 
@@ -20,7 +21,30 @@ export async function getAnalysis(jdId: string) {
   };
 }
 
-export async function runMatching(jdId: string, recruiterId: string, limit = 20) {
+// Matching scans the whole candidate pool and is CPU-heavy. Only a few runs execute at the
+// same time; the rest wait their turn, so one busy minute cannot freeze the API for everyone.
+const MAX_PARALLEL = Math.max(1, Number(process.env.MATCH_CONCURRENCY || 2));
+let running = 0;
+const queue: (() => void)[] = [];
+async function withSlot<T>(fn: () => Promise<T>): Promise<T> {
+  if (running >= MAX_PARALLEL) {
+    if (queue.length > 200) throw new HttpError(503, 'The server is busy matching other JDs. Try again in a minute.');
+    await new Promise<void>((resolve) => queue.push(resolve));
+  }
+  running++;
+  try {
+    return await fn();
+  } finally {
+    running--;
+    queue.shift()?.();
+  }
+}
+
+export function runMatching(jdId: string, recruiterId: string, limit = 20) {
+  return withSlot(() => runMatchingNow(jdId, recruiterId, limit));
+}
+
+async function runMatchingNow(jdId: string, recruiterId: string, limit = 20) {
   const db = await getDb();
   const jd = await db.get(`SELECT * FROM jds WHERE id = $1 AND recruiter_id = $2`, [jdId, recruiterId]);
   if (!jd) throw new HttpError(404, 'Job description not found');
@@ -28,8 +52,9 @@ export async function runMatching(jdId: string, recruiterId: string, limit = 20)
   if (!analysis) throw new HttpError(400, 'Analyze the JD before running matching');
   if (!analysis.data.requirements.length) throw new HttpError(400, 'Add at least one requirement before matching');
 
-  const candidates = await loadBundles();
-  const run = matchCandidates(analysis.data, jd.raw_text, candidates, limit);
+  const version = candidatePoolVersion();
+  const candidates = await getCandidatePool();
+  const run = await matchInBackground(analysis.data, jd.raw_text, candidates, version, limit);
   const shortlistId = id();
   const ts = now();
   const count = await db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM shortlists WHERE jd_id = $1`, [jdId]);

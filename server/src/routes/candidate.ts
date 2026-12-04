@@ -7,10 +7,13 @@ import { loadBundles, profileCompletion } from '../services/candidates.js';
 import { logActivity } from '../services/notify.js';
 import { canonicalSkill, skillDef, SKILL_CATEGORIES } from '../ai/taxonomy.js';
 import { detectHiddenSkills } from '../ai/evidence.js';
-import { deleteStoredFile, extractText, sendStoredFile, storeFile, uploadImage, uploadResume } from '../lib/files.js';
+import { assertFileContent, deleteStoredFile, extractText, sendStoredFile, storeFile, uploadImage, uploadResume } from '../lib/files.js';
 import { pushToRecruiters } from '../lib/supabase.js';
 import { STATUS_LABEL, type PipelineStatus } from '../services/notify.js';
 
+import { getPlacement } from '../services/placement.js';
+import { verifyCandidateLinks } from '../services/linkcheck.js';
+import { parseResume } from '../ai/resumeParser.js';
 const r = Router();
 r.use(requireAuth, requireRole('candidate'));
 
@@ -43,9 +46,13 @@ r.get(
          LEFT JOIN recruiter_profiles rp ON rp.user_id = i.recruiter_id WHERE i.candidate_id = $1 AND i.status IN ('invited','scheduled') ORDER BY i.scheduled_date`,
       [me]
     );
+    const placement = await getPlacement(me);
     res.json({
       name: b.fullName,
       completion,
+      placement,
+      // Used by the "fill your profile" popup (auto-fill from resume or manually).
+      resume: { uploaded: !!p?.resume_name, readable: !!(p?.resume_text && String(p.resume_text).length > 50) },
       counts: { skills: b.skills.length, projects: b.projects.length, internships: b.internships.length, certifications: b.certifications.length, education: b.education.length },
       visibility: p?.visibility || 'visible',
       notifyOnDiscovery: !!p?.notify_on_discovery,
@@ -55,7 +62,56 @@ r.get(
       applications,
       interviews: interviews.map((i) => ({ ...mapInterview(i), jobTitle: fromJson<any>(i.requirements_snapshot, {}).jobTitle, company: i.company })),
       hiddenSkills: detectHiddenSkills(b),
+      // Simple numbers for the dashboard charts.
+      charts: {
+        profileMix: [
+          { name: 'Projects', value: b.projects.length },
+          { name: 'Internships', value: b.internships.length },
+          { name: 'Certifications', value: b.certifications.length },
+          { name: 'Skills', value: b.skills.length },
+          { name: 'Education', value: b.education.length },
+        ],
+        skillsByCategory: Object.entries(
+          b.skills.reduce<Record<string, number>>((m, sk) => {
+            const k = sk.category || 'Other';
+            m[k] = (m[k] || 0) + 1;
+            return m;
+          }, {})
+        ).map(([name, value]) => ({ name, value })),
+        applicationsByStatus: Object.entries(
+          applications.reduce<Record<string, number>>((m, a) => {
+            m[a.statusLabel] = (m[a.statusLabel] || 0) + 1;
+            return m;
+          }, {})
+        ).map(([name, value]) => ({ name, value })),
+      },
     });
+  })
+);
+
+// ---------- GitHub evidence check (candidate checks their own links) ----------
+r.post(
+  '/verify-links',
+  ah(async (req, res) => {
+    const me = uid(req);
+    const out = await verifyCandidateLinks(me);
+    await logActivity(me, 'profile_updated', 'Checked GitHub and project links');
+    await pushToRecruiters('candidates_changed', { reason: 'links' });
+    res.json(out);
+  })
+);
+
+// ---------- Open to more offers (after being placed) ----------
+r.put(
+  '/offers',
+  ah(async (req, res) => {
+    const me = uid(req);
+    const b = z.object({ openToOffers: z.boolean() }).parse(req.body);
+    const db = await getDb();
+    await db.run(`UPDATE candidate_profiles SET open_to_offers=$1, updated_at=$2 WHERE user_id=$3`, [b.openToOffers ? 1 : 0, now(), me]);
+    await logActivity(me, 'privacy', b.openToOffers ? 'Marked as open to more offers' : 'Marked as not looking for more offers');
+    await pushToRecruiters('candidates_changed', { reason: 'profile' });
+    res.json({ ok: true, placement: await getPlacement(me) });
   })
 );
 
@@ -187,6 +243,7 @@ r.get(
     const me = uid(req);
     const db = await getDb();
     const u = await db.get(`SELECT full_name, email, email_verified FROM users WHERE id = $1`, [me]);
+    if (!u) throw new HttpError(404, 'Account not found');
     const p = (await db.get(`SELECT * FROM candidate_profiles WHERE user_id = $1`, [me])) || {};
     const pref = await db.get(`SELECT * FROM candidate_preferences WHERE user_id = $1`, [me]);
     res.json({
@@ -196,6 +253,7 @@ r.get(
         employmentStatus: p.employment_status || '', headline: p.headline || '', avatarPath: p.avatar_path || null,
         githubUrl: p.github_url || '', linkedinUrl: p.linkedin_url || '', portfolioUrl: p.portfolio_url || '', otherLinks: fromJson(p.other_links, []),
         resumeName: p.resume_name || null, resumeReadable: !!(p.resume_text && p.resume_text.length > 50), visibility: p.visibility || 'visible', notifyOnDiscovery: !!p.notify_on_discovery,
+        openToOffers: p.open_to_offers === undefined || p.open_to_offers === null ? true : Number(p.open_to_offers) === 1,
       },
       preferences: {
         preferredStates: fromJson(pref?.preferred_states, []), preferredCities: fromJson(pref?.preferred_cities, []),
@@ -244,7 +302,7 @@ r.put(
       .object({ githubUrl: url, linkedinUrl: url, portfolioUrl: url, otherLinks: z.array(z.object({ label: z.string().trim().min(1).max(60), url: z.string().trim().url() })).max(10).default([]) })
       .parse(req.body);
     const db = await getDb();
-    await db.run(`UPDATE candidate_profiles SET github_url=$1, linkedin_url=$2, portfolio_url=$3, other_links=$4, updated_at=$5 WHERE user_id=$6`, [
+    await db.run(`UPDATE candidate_profiles SET github_url=$1, linkedin_url=$2, portfolio_url=$3, other_links=$4, updated_at=$5, github_check=NULL WHERE user_id=$6`, [
       b.githubUrl || null, b.linkedinUrl || null, b.portfolioUrl || null, toJson(b.otherLinks), now(), me,
     ]);
     await logActivity(me, 'profile_updated', 'Portfolio & external links updated');
@@ -320,6 +378,7 @@ r.post(
   uploadResume.single('file'),
   ah(async (req, res) => {
     if (!req.file) throw new HttpError(400, 'Choose a resume file to upload');
+    assertFileContent(req.file.originalname, req.file.buffer);
     const me = uid(req);
     const db = await getDb();
     const old = await db.get(`SELECT resume_path FROM candidate_profiles WHERE user_id = $1`, [me]);
@@ -461,7 +520,7 @@ const camel = (row: any) => {
   for (const [k, v] of Object.entries(row)) {
     if (k === 'user_id') continue;
     const ck = k.replace(/_([a-z])/g, (_, c) => c.toUpperCase());
-    o[ck] = ['technologies', 'skills_demonstrated', 'images', 'links'].includes(k) ? fromJson(v, []) : v;
+    o[ck] = ['technologies', 'skills_demonstrated', 'images', 'links'].includes(k) ? fromJson(v, []) : k === 'link_check' ? fromJson(v, null) : v;
   }
   return o;
 };
@@ -470,6 +529,102 @@ const getColl = (name: string) => {
   return collections[name as CollKey];
 };
 const activityType: Record<CollKey, string> = { education: 'education_added', skills: 'skill_added', projects: 'project_added', internships: 'internship_added', certifications: 'certification_added' };
+
+// ---------- Resume auto-fill ----------
+// Suggests profile entries from the uploaded resume. Nothing is saved until the candidate confirms.
+r.get(
+  '/resume/autofill',
+  ah(async (req, res) => {
+    const me = uid(req);
+    const db = await getDb();
+    const p = await db.get(`SELECT resume_text, resume_name, summary, github_url, linkedin_url, portfolio_url FROM candidate_profiles WHERE user_id = $1`, [me]);
+    if (!p?.resume_name) throw new HttpError(404, 'Upload your resume first.');
+    if (!p.resume_text || p.resume_text.length < 50) throw new HttpError(422, 'We could not read text from this resume (it may be a scanned image). Upload a PDF or DOCX with selectable text.');
+    const s = parseResume(p.resume_text);
+    const b = await loadSelf(me);
+    const lower = (x?: string | null) => (x || '').trim().toLowerCase();
+    const haveSkills = new Set(b.skills.map((x) => lower(x.name)));
+    res.json({
+      resumeName: p.resume_name,
+      suggestions: {
+        skills: s.skills.filter((x) => !haveSkills.has(lower(x))),
+        education: s.education.filter((e) => !b.education.some((x) => lower(x.degree) === lower(e.degree) && x.graduationYear === e.graduationYear)),
+        projects: s.projects.filter((e) => !b.projects.some((x) => lower(x.title) === lower(e.title))),
+        internships: s.internships.filter((e) => !b.internships.some((x) => lower(x.organization) === lower(e.organization) && lower(x.role) === lower(e.role))),
+        certifications: s.certifications.filter((e) => !b.certifications.some((x) => lower(x.name) === lower(e.name))),
+        links: {
+          githubUrl: p.github_url ? undefined : s.links.githubUrl,
+          linkedinUrl: p.linkedin_url ? undefined : s.links.linkedinUrl,
+          portfolioUrl: p.portfolio_url ? undefined : s.links.portfolioUrl,
+        },
+        summary: p.summary ? undefined : s.summary,
+      },
+    });
+  })
+);
+
+r.post(
+  '/resume/autofill/apply',
+  ah(async (req, res) => {
+    const me = uid(req);
+    const body = z
+      .object({
+        skills: z.array(z.string()).max(60).default([]),
+        education: z.array(z.any()).max(10).default([]),
+        projects: z.array(z.any()).max(15).default([]),
+        internships: z.array(z.any()).max(10).default([]),
+        certifications: z.array(z.any()).max(15).default([]),
+        links: z.object({ githubUrl: z.string().optional(), linkedinUrl: z.string().optional(), portfolioUrl: z.string().optional() }).default({}),
+        summary: z.string().max(1500).optional(),
+      })
+      .parse(req.body);
+    const db = await getDb();
+    const added: Record<string, number> = { skills: 0, education: 0, projects: 0, internships: 0, certifications: 0, links: 0, summary: 0 };
+    const skipped: { section: string; label: string; reason: string }[] = [];
+
+    const insert = async (name: CollKey, raw: any, label: string) => {
+      const c = collections[name];
+      const parsed = (c.schema as z.ZodTypeAny).safeParse(raw);
+      if (!parsed.success) {
+        skipped.push({ section: name, label, reason: parsed.error.issues[0]?.message || 'Missing details' });
+        return;
+      }
+      const row = { id: id(), user_id: me, ...c.map(parsed.data), created_at: now() };
+      const cols = Object.keys(row);
+      await db.run(`INSERT INTO ${c.table} (${cols.join(',')}) VALUES (${cols.map((_, i) => `$${i + 1}`).join(',')})`, Object.values(row));
+      added[name]++;
+    };
+
+    const have = new Set((await db.all(`SELECT LOWER(name) AS n FROM skills WHERE user_id = $1`, [me])).map((x: any) => x.n));
+    for (const sk of body.skills) {
+      const canon = canonicalSkill(sk);
+      if (have.has(canon.toLowerCase())) continue;
+      have.add(canon.toLowerCase());
+      await insert('skills', { name: canon }, canon);
+    }
+    for (const e of body.education) await insert('education', e, e?.degree || 'Education');
+    for (const p of body.projects) await insert('projects', { technologies: [], skillsDemonstrated: [], ...p }, p?.title || 'Project');
+    for (const i of body.internships) await insert('internships', { technologies: [], links: [], ...i }, `${i?.role || 'Role'} at ${i?.organization || '?'}`);
+    for (const c of body.certifications) await insert('certifications', c, c?.name || 'Certification');
+
+    const prof = await db.get(`SELECT github_url, linkedin_url, portfolio_url, summary FROM candidate_profiles WHERE user_id = $1`, [me]);
+    const okUrl = (u?: string) => !!u && z.string().url().safeParse(u).success;
+    const sets: string[] = [];
+    const vals: unknown[] = [];
+    if (okUrl(body.links.githubUrl) && !prof?.github_url) (sets.push(`github_url=$${sets.length + 1}`), vals.push(body.links.githubUrl), added.links++);
+    if (okUrl(body.links.linkedinUrl) && !prof?.linkedin_url) (sets.push(`linkedin_url=$${sets.length + 1}`), vals.push(body.links.linkedinUrl), added.links++);
+    if (okUrl(body.links.portfolioUrl) && !prof?.portfolio_url) (sets.push(`portfolio_url=$${sets.length + 1}`), vals.push(body.links.portfolioUrl), added.links++);
+    if (body.summary && body.summary.trim().length > 30 && !prof?.summary) (sets.push(`summary=$${sets.length + 1}`), vals.push(body.summary.trim()), added.summary++);
+    if (sets.length) await db.run(`UPDATE candidate_profiles SET ${sets.join(', ')}, updated_at=$${sets.length + 1} WHERE user_id=$${sets.length + 2}`, [...vals, now(), me]);
+
+    const total = Object.values(added).reduce((a, b) => a + b, 0);
+    if (total) {
+      await logActivity(me, 'profile_updated', `Filled ${total} profile item${total === 1 ? '' : 's'} from resume`);
+      await pushToRecruiters('candidates_changed', { reason: 'profile' });
+    }
+    res.json({ added, total, skipped });
+  })
+);
 
 r.get(
   '/collections/:name',
@@ -518,6 +673,8 @@ r.put(
       [...Object.values(vals), req.params.itemId, me]
     );
     if (!out.changes) throw new HttpError(404, 'Item not found');
+    // An edited project needs a fresh GitHub check.
+    if (name === 'projects') await db.run(`UPDATE projects SET link_check = NULL WHERE id = $1 AND user_id = $2`, [req.params.itemId, me]);
     await logActivity(me, 'profile_updated', `Updated ${c.label(body)}`);
     await pushToRecruiters('candidates_changed', { reason: 'profile' });
     const row = await db.get(`SELECT * FROM ${c.table} WHERE id = $1`, [req.params.itemId]);

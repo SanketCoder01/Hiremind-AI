@@ -3,10 +3,12 @@
  * access token and creates/loads the matching profile (users.id = auth.users.id).
  */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useLocation } from 'react-router-dom';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { api, ApiError, setUnauthorizedHandler } from './api';
-import { initSupabase } from './supabase';
+import { currentSlot, initSupabase, placeSessionInOwnSlot, setTabSlot, signInToOwnSlot, type Slot } from './supabase';
 import type { Role, User } from './types';
+import { siteUrl } from './native';
 
 export interface RealtimeConfig {
   schema?: string;
@@ -41,7 +43,7 @@ interface AuthCtx {
 }
 
 const Ctx = createContext<AuthCtx | null>(null);
-const origin = () => window.location.origin;
+const origin = () => siteUrl();
 
 /** Turn Supabase auth errors into friendly messages. */
 function authError(e: { message?: string; code?: string; status?: number } | null): ApiError {
@@ -62,6 +64,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [configError, setConfigError] = useState<string | null>(null);
   const [recovery, setRecovery] = useState(false);
   const loadingMe = useRef<Promise<User | null> | null>(null);
+  // Which role's session this tab is showing. It follows the URL (/candidate or /recruiter).
+  const { pathname } = useLocation();
+  const [slot, setSlot] = useState<Slot>(() => currentSlot());
+  useEffect(() => {
+    const s = currentSlot();
+    if (s !== slot) {
+      setLoading(true);
+      setUser(null);
+      setRealtime(null);
+      setSlot(s);
+    }
+    if (pathname.startsWith('/candidate') || pathname.startsWith('/recruiter')) setTabSlot(s);
+  }, [pathname]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const loadMe = useCallback(async (): Promise<User | null> => {
     if (!loadingMe.current) {
@@ -93,9 +108,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     let cancelled = false;
     let attempt = 0;
     const start = () =>
-      initSupabase()
-        .then(async (client) => {
+      initSupabase(slot)
+        .then(async (first) => {
           if (cancelled) return;
+          // A confirmation / reset link may have put the session in the other role's slot.
+          const placed = await placeSessionInOwnSlot(slot).catch(() => slot);
+          if (cancelled) return;
+          if (placed && placed !== slot) {
+            setSlot(placed);
+            return;
+          }
+          const client = first;
           setConfigError(null);
           setSb(client);
           const { data } = client.auth.onAuthStateChange((event, session) => {
@@ -124,7 +147,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         });
     start();
     setUnauthorizedHandler(() => {
-      initSupabase().then((c) => c.auth.signOut()).catch(() => undefined);
+      initSupabase(slot).then((c) => c.auth.signOut({ scope: 'local' })).catch(() => undefined);
       setUser(null);
     });
     return () => {
@@ -132,7 +155,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       unsub?.();
       if (retry) clearTimeout(retry);
     };
-  }, [loadMe]);
+  }, [loadMe, slot]);
 
   const value = useMemo<AuthCtx>(
     () => ({
@@ -143,15 +166,29 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       configError,
       recovery,
       async login(email, password) {
-        const client = await initSupabase();
-        const { error } = await client.auth.signInWithPassword({ email: email.trim().toLowerCase(), password });
+        // Signs in and saves the session only in the account's own role slot,
+        // so logging in as a recruiter never logs the candidate out (and vice versa).
+        const { slot: s, error } = await signInToOwnSlot(email.trim().toLowerCase(), password);
         if (error) throw authError(error);
-        const u = await loadMe();
+        if (s !== slot) {
+          setLoading(true);
+          setSlot(s);
+        }
+        const c = await initSupabase(s);
+        setSb(c);
+        const r = await api.get<{ user: User; realtime: RealtimeConfig }>('/auth/me', s).catch(() => null);
+        const u = r?.user ?? null;
+        if (u) {
+          setUser(u);
+          setRealtime(r!.realtime);
+          setLoading(false);
+        }
         if (!u) throw new ApiError(401, 'Could not load your profile. Please try again.');
         return u;
       },
       async register(d) {
-        const client = await initSupabase();
+        setTabSlot(d.role);
+        const client = await initSupabase(d.role);
         const { data, error } = await client.auth.signUp({
           email: d.email.trim().toLowerCase(),
           password: d.password,
@@ -164,14 +201,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // With email confirmation on, Supabase returns a user with no identities for an existing email.
         if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) throw authError({ message: 'already registered' });
         if (data.session) {
-          const u = await loadMe();
-          return { user: u, needsConfirmation: false };
+          if (d.role !== slot) setSlot(d.role);
+          setSb(client);
+          const r = await api.get<{ user: User; realtime: RealtimeConfig }>('/auth/me', d.role).catch(() => null);
+          if (r) {
+            setUser(r.user);
+            setRealtime(r.realtime);
+          }
+          return { user: r?.user ?? null, needsConfirmation: false };
         }
         return { user: null, needsConfirmation: true };
       },
       async logout() {
-        const client = await initSupabase();
-        await client.auth.signOut();
+        // Only this role's session is signed out; the other role stays logged in.
+        const client = await initSupabase(slot);
+        await client.auth.signOut({ scope: 'local' });
         setUser(null);
         setRealtime(null);
       },
@@ -189,19 +233,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (error) throw authError(error);
       },
       async updatePassword(password) {
-        const client = await initSupabase();
+        const client = await initSupabase(slot);
         const { error } = await client.auth.updateUser({ password });
         if (error) throw authError(error);
         setRecovery(false);
       },
       async verifyPassword(password) {
-        const client = await initSupabase();
+        const client = await initSupabase(slot);
         if (!user) throw new ApiError(401, 'Not signed in');
         const { error } = await client.auth.signInWithPassword({ email: user.email, password });
         if (error) throw /invalid login/i.test(error.message) ? new ApiError(400, 'Password is incorrect') : authError(error);
       },
     }),
-    [user, realtime, sb, loading, configError, recovery, loadMe]
+    [user, realtime, sb, loading, configError, recovery, loadMe, slot]
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

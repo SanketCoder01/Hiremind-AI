@@ -54,7 +54,7 @@ publicRouter.post(
     const b = z
       .object({
         name: z.string().trim().min(2, 'Please enter your name').max(100),
-        email: z.string().trim().email('Enter a valid email'),
+        email: z.string().trim().max(200).email('Enter a valid email'),
         subject: z.string().trim().max(150).optional(),
         message: z.string().trim().min(10, 'Message should be at least 10 characters').max(3000),
       })

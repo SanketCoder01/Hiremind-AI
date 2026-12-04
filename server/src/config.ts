@@ -24,6 +24,8 @@ const env = process.env;
 export const config = {
   port: Number(env.PORT || 4000),
   clientUrl: env.CLIENT_URL || 'http://localhost:5173',
+  /** Extra allowed browser origins, comma separated (e.g. a second domain). */
+  extraOrigins: (env.CORS_ORIGINS || '').split(',').map((x) => x.trim().replace(/\/+$/, '')).filter(Boolean),
   jwtSecret: env.JWT_SECRET || 'dev-only-secret-change-me',
   supabase: {
     url: (env.SUPABASE_URL || '').replace(/\/$/, ''),
@@ -54,6 +56,8 @@ export const config = {
     from: env.MAIL_FROM || 'Hiremind <no-reply@hiremind.local>',
   },
   uploadDir: path.resolve(ROOT, 'uploads'),
+  // Passcode for the private admin panel (/admin-hiremind). Leave empty to turn the panel off.
+  adminKey: env.ADMIN_KEY || '',
 };
 
 export const supabaseEnabled = () => !!(config.supabase.url && config.supabase.secretKey);

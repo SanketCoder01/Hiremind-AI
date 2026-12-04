@@ -7,17 +7,12 @@ import { useAuth, homeFor } from '../../lib/auth';
 import { cn } from '../../lib/utils';
 import { ScrollProgress } from '../fx';
 import { BackToTop } from '../fx/interactive';
+import { HiremindLogo } from '../brand/HiremindLogo';
 
-export function Logo({ className, light }: { className?: string; light?: boolean }) {
+export function Logo({ className, light, tagline, size }: { className?: string; light?: boolean; tagline?: boolean; size?: number }) {
   return (
-    <Link to="/" className={cn('inline-flex items-center gap-2', className)} aria-label="Hiremind home">
-      <svg viewBox="0 0 32 32" className="size-8" aria-hidden>
-        <rect width="32" height="32" rx="9" fill="#0b6e5b" />
-        <circle cx="14" cy="14" r="6.5" fill="none" stroke="#fff" strokeWidth="2.6" />
-        <path d="M19 19l5.5 5.5" stroke="#fff" strokeWidth="2.6" strokeLinecap="round" />
-        <path d="M11.5 14l1.8 1.8 3.4-3.6" fill="none" stroke="#a7dacb" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-      </svg>
-      <span className={cn('font-display text-[19px] font-semibold tracking-tight', light ? 'text-white' : 'text-ink')}>Hiremind</span>
+    <Link to="/" className={cn('inline-flex items-center', className)} aria-label="Hiremind AI home">
+      <HiremindLogo light={light} tagline={tagline} size={size} />
     </Link>
   );
 }
@@ -134,7 +129,7 @@ export function Footer() {
     <footer className="border-t border-line bg-mist/60">
       <div className="mx-auto grid max-w-7xl gap-10 px-4 py-14 sm:px-6 md:grid-cols-2 lg:grid-cols-[1.4fr_1fr_1fr_1fr_1.2fr]">
         <div className="max-w-xs">
-          <Logo />
+          <Logo tagline size={30} />
           <p className="mt-4 text-[14px] text-muted">An evidence-grounded recruitment platform. Recruiters upload a job description; Hiremind finds candidates whose projects and internships prove the skills.</p>
           <div className="mt-5 flex gap-2">
             {[

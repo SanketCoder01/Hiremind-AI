@@ -5,14 +5,13 @@ import { Button } from '../../components/ui/Button';
 import { Input, Textarea } from '../../components/ui/Field';
 import { useToast } from '../../components/ui/Overlay';
 import { Reveal, SplitText } from '../../components/fx';
-import { FloatingSkills, InView } from '../../components/fx/interactive';
+import { InView } from '../../components/fx/interactive';
 import { api, ApiError } from '../../lib/api';
 import { useDocumentTitle } from '../../lib/hooks';
 
 function PageHero({ title, lead, children }: { title: string; lead: string; children?: ReactNode }) {
   return (
     <section className="relative overflow-hidden border-b border-line bg-mist/60">
-      <FloatingSkills lanes={[8, 80, 90]} className="opacity-60" />
       <div className="relative z-10 mx-auto max-w-7xl px-4 py-16 sm:px-6 sm:py-20">
         <SplitText as="h1" text={title} className="max-w-[22ch] text-[38px] font-semibold leading-[1.05] tracking-[-0.025em] sm:text-[52px]" />
         <p className="mt-5 max-w-[60ch] text-[17px] text-body">{lead}</p>

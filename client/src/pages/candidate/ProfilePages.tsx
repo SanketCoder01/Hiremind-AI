@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { Camera, Trash2, Save, FileText, Upload, Download, Github, Linkedin, Globe, Plus, X, Eye, EyeOff, CheckCircle2, AlertTriangle } from 'lucide-react';
+import { Camera, Trash2, Save, FileText, Upload, Download, Github, Linkedin, Globe, Plus, X, Eye, EyeOff, CheckCircle2, AlertTriangle, Wand2 } from 'lucide-react';
 import { Avatar, Card, CardHeader, ErrorState, PageHeader, Skeleton, Badge } from '../../components/ui/Feedback';
 import { Button, IconButton } from '../../components/ui/Button';
 import { ChoiceChips, Input, Select, Switch, TagInput, Textarea } from '../../components/ui/Field';
@@ -9,6 +9,7 @@ import { AccountSecurity } from '../CommonPages';
 import { api, ApiError } from '../../lib/api';
 import { useApi, useDocumentTitle, useMeta } from '../../lib/hooks';
 import { useAuth } from '../../lib/auth';
+import { ResumeAutofillModal } from './ResumeAutofill';
 
 interface ProfileData {
   profile: {
@@ -173,6 +174,7 @@ export function LinksPage() {
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [autofill, setAutofill] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (data) setLinks({ githubUrl: data.profile.githubUrl, linkedinUrl: data.profile.linkedinUrl, portfolioUrl: data.profile.portfolioUrl, otherLinks: data.profile.otherLinks });
@@ -208,6 +210,8 @@ export function LinksPage() {
       const r = await api.upload<{ resumeName: string; readable: boolean }>('/candidate/resume', file);
       toast[r.readable ? 'success' : 'info'](r.readable ? 'Resume uploaded and read' : 'Resume uploaded', r.readable ? 'Its contents now count as evidence in matching and recruiter search.' : 'We could not read text from this file (scanned PDF?). Recruiters can still download it.');
       reload();
+      // Offer to fill the profile from the resume straight away.
+      if (r.readable) setAutofill(true);
     } catch (e) {
       toast.error('Upload failed', (e as ApiError).message);
     } finally {
@@ -299,12 +303,20 @@ export function LinksPage() {
               </button>
             )}
             <input ref={fileRef} type="file" accept=".pdf,.docx" className="hidden" onChange={(e) => uploadResume(e.target.files?.[0])} />
-            <Button className="mt-4" variant="secondary" loading={uploading} icon={<Upload className="size-4" />} onClick={() => fileRef.current?.click()}>
-              {data.profile.resumeName ? 'Replace resume' : 'Upload resume'}
-            </Button>
+            <div className="mt-4 flex flex-wrap gap-2">
+              <Button variant="secondary" loading={uploading} icon={<Upload className="size-4" />} onClick={() => fileRef.current?.click()}>
+                {data.profile.resumeName ? 'Replace resume' : 'Upload resume'}
+              </Button>
+              {data.profile.resumeName && data.profile.resumeReadable && (
+                <Button icon={<Wand2 className="size-4" />} onClick={() => setAutofill(true)}>
+                  Auto-fill profile from resume
+                </Button>
+              )}
+            </div>
           </div>
         </Card>
       </div>
+      <ResumeAutofillModal open={autofill} onClose={() => setAutofill(false)} onSaved={reload} />
     </PageTransition>
   );
 }

@@ -8,6 +8,7 @@ import { AnimatedList, PageTransition, SpotlightCard } from '../../components/fx
 import { api, ApiError } from '../../lib/api';
 import { useApi, useDocumentTitle, useFreshIds, useMeta } from '../../lib/hooks';
 import { fmtMonth } from '../../lib/utils';
+import { LinkCheckBadge } from '../../components/shared';
 
 type FieldType = 'text' | 'textarea' | 'year' | 'month' | 'tags' | 'url' | 'select' | 'urls' | 'number';
 interface FieldDef {
@@ -241,6 +242,23 @@ export function CollectionPage({ name }: { name: keyof typeof CONFIGS }) {
   const fresh = useFreshIds(data?.items);
   const confirm = useConfirm();
   const toast = useToast();
+  const [checking, setChecking] = useState(false);
+  // GitHub evidence check for the candidate's own project links.
+  const checkLinks = async () => {
+    setChecking(true);
+    try {
+      const r = await api.post<{ projects: Record<string, any> }>('/candidate/verify-links');
+      const all = Object.values(r.projects);
+      const ok = all.filter((x: any) => x.status === 'verified' || x.status === 'reachable').length;
+      if (!all.length) toast.info('No links to check', 'Add a GitHub or live link to a project first.');
+      else toast.success('Links checked', `${ok} of ${all.length} project link${all.length === 1 ? '' : 's'} verified. Recruiters see the same result.`);
+      reload();
+    } catch (e) {
+      toast.error('Could not check links', (e as ApiError).message);
+    } finally {
+      setChecking(false);
+    }
+  };
   const remove = async (item: any) => {
     if (!(await confirm({ title: `Delete this ${cfg.singular}?`, message: 'It will no longer count as evidence in matching.', confirmLabel: 'Delete', tone: 'danger' }))) return;
     try {
@@ -257,9 +275,16 @@ export function CollectionPage({ name }: { name: keyof typeof CONFIGS }) {
         title={cfg.title}
         description={cfg.description}
         actions={
-          <Button icon={<Plus className="size-4" />} onClick={() => setEditing({ ...emptyValues(cfg), id: null })}>
-            Add {cfg.singular}
-          </Button>
+          <>
+            {cfg.name === 'projects' && !!data?.items.length && (
+              <Button variant="secondary" icon={<Github className="size-4" />} loading={checking} onClick={checkLinks}>
+                Check my GitHub links
+              </Button>
+            )}
+            <Button icon={<Plus className="size-4" />} onClick={() => setEditing({ ...emptyValues(cfg), id: null })}>
+              Add {cfg.singular}
+            </Button>
+          </>
         }
       />
       {loading && !data ? (
@@ -283,7 +308,14 @@ export function CollectionPage({ name }: { name: keyof typeof CONFIGS }) {
             <SpotlightCard key={item.id} className={`tl-lift rounded-[var(--radius-card)] border border-line bg-white shadow-[var(--shadow-card)] ${fresh.has(item.id) ? 'tl-new' : ''}`}>
               <div className="flex gap-4 p-5">
                 <span className="hidden size-10 shrink-0 items-center justify-center rounded-xl bg-brand-50 text-brand-700 sm:flex [&_svg]:size-5">{cfg.icon}</span>
-                <div className="min-w-0 flex-1">{cfg.render(item)}</div>
+                <div className="min-w-0 flex-1">
+                  {cfg.render(item)}
+                  {cfg.name === 'projects' && (item.githubUrl || item.liveUrl || item.demoUrl) && (
+                    <div className="mt-2">
+                      <LinkCheckBadge check={item.linkCheck} detail />
+                    </div>
+                  )}
+                </div>
                 <div className="flex shrink-0 gap-1 self-start">
                   <IconButton label={`Edit ${cfg.singular}`} onClick={() => setEditing({ ...emptyValues(cfg), ...item })}>
                     <Pencil className="size-4" />

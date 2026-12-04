@@ -9,3 +9,5 @@ _to_delete/
 !.env.example
 .DS_Store
 Thumbs.db
+_backup_before_new_features/
+!.env.mobile.example

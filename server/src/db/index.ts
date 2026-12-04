@@ -104,7 +104,18 @@ async function createPostgres(url: string, ssl: boolean): Promise<Db> {
   // COUNT() etc. return bigint (int8) as strings by default; parse to number.
   pg.types.setTypeParser(20, (v: string) => Number(v));
   pg.types.setTypeParser(1700, (v: string) => Number(v));
-  const pool = new pg.Pool({ connectionString: url, ssl: ssl ? { rejectUnauthorized: false } : undefined, max: 10, connectionTimeoutMillis: 15_000 });
+  // Pool size is configurable (DB_POOL_MAX). Use Supabase's connection pooler URL (port 6543)
+  // when running several server instances. Slow queries are stopped after 20 s.
+  const pool = new pg.Pool({
+    connectionString: url,
+    ssl: ssl ? { rejectUnauthorized: false } : undefined,
+    // Supabase's session pooler (port 5432) allows ~15 connections in total, so stay at 10 by default.
+    // For more, use the transaction pooler URL (port 6543) and raise DB_POOL_MAX.
+    max: Math.max(2, Number(process.env.DB_POOL_MAX || 10)),
+    idleTimeoutMillis: 30_000,
+    connectionTimeoutMillis: 15_000,
+    statement_timeout: Number(process.env.DB_STATEMENT_TIMEOUT_MS || 20_000),
+  });
   // An idle client losing its connection must not crash the API.
   pool.on('error', (e: Error) => console.error('[db] idle connection error:', e.message));
 

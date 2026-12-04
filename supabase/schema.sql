@@ -440,3 +440,18 @@ BEGIN
     END LOOP;
   END IF;
 END $$;
+
+-- ---------- Added features ----------
+-- Placement: candidates choose whether they are still open to offers after being selected.
+ALTER TABLE hiremind.candidate_profiles ADD COLUMN IF NOT EXISTS open_to_offers INTEGER NOT NULL DEFAULT 1;
+-- GitHub evidence check results.
+ALTER TABLE hiremind.candidate_profiles ADD COLUMN IF NOT EXISTS github_check TEXT;
+ALTER TABLE hiremind.projects ADD COLUMN IF NOT EXISTS link_check TEXT;
+-- Extra indexes for large numbers of users.
+CREATE INDEX IF NOT EXISTS idx_users_created ON hiremind.users(created_at);
+CREATE INDEX IF NOT EXISTS idx_mr_shortlist_rank ON hiremind.match_results(shortlist_id, rank);
+CREATE INDEX IF NOT EXISTS idx_mr_candidate_status ON hiremind.match_results(candidate_id, status);
+CREATE INDEX IF NOT EXISTS idx_notif_user_created ON hiremind.notifications(user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_jds_recruiter_created ON hiremind.jds(recruiter_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_int_recruiter_status ON hiremind.interviews(recruiter_id, status);
+CREATE INDEX IF NOT EXISTS idx_ev_candidate ON hiremind.evidence_records(candidate_id);

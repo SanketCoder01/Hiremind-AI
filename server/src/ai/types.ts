@@ -57,6 +57,8 @@ export interface CandidateBundle {
   githubUrl?: string | null;
   linkedinUrl?: string | null;
   portfolioUrl?: string | null;
+  /** Result of the GitHub evidence check for the profile GitHub link, if it has been run. */
+  githubCheck?: unknown;
   /** Plain text extracted from the uploaded resume (PDF/DOCX), if any. */
   resumeText?: string | null;
   skills: { id: string; name: string; category: string; proficiency: string; years: number }[];
@@ -82,6 +84,8 @@ export interface CandidateBundle {
     githubUrl?: string | null;
     liveUrl?: string | null;
     demoUrl?: string | null;
+    /** Result of the GitHub evidence check, if it has been run. */
+    linkCheck?: unknown;
   }[];
   internships: {
     id: string;

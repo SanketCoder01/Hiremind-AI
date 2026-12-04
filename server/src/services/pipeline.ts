@@ -2,6 +2,7 @@ import { getDb, id, now } from '../db/index.js';
 import { HttpError } from '../lib/http.js';
 import { STATUS_FLOW, STATUS_LABEL, logActivity, notify, statusMessage, type PipelineStatus } from './notify.js';
 import { fromJson } from '../db/index.js';
+import { pushToRecruiters } from '../lib/supabase.js';
 
 export async function getOwnedMatch(matchId: string, recruiterId: string) {
   const db = await getDb();
@@ -47,5 +48,7 @@ export async function changeStatus(matchId: string, recruiterId: string, to: Pip
     await logActivity(row.candidate_id, 'status_update', `${msg.title} — ${jobTitle}`, { status: to });
   }
   await logActivity(recruiterId, 'status_change', `${row.candidate_name}: ${STATUS_LABEL[from]} → ${STATUS_LABEL[to]} (${jobTitle})`, { matchId, from, to });
+  // Placement changes are visible to every recruiter ("Placed at ...") and to the admin panel.
+  if (to === 'selected' || from === 'selected') await pushToRecruiters('candidates_changed', { reason: 'placement' });
   return { from, to };
 }

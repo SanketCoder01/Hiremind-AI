@@ -12,6 +12,7 @@ import { api } from './api';
 import { useAuth } from './auth';
 import { useLiveEvent } from './realtime';
 import type { Role } from './types';
+import { isNative } from './native';
 
 const PREF_KEY = 'hiremind-desktop-notify';
 const DISMISS_KEY = 'hiremind-desktop-notify-prompt';
@@ -27,7 +28,7 @@ const store = (k: string, v?: string) => {
   return null;
 };
 
-export const notifySupported = () => typeof window !== 'undefined' && 'Notification' in window;
+export const notifySupported = () => !isNative && typeof window !== 'undefined' && 'Notification' in window;
 const readPerm = (): Perm => (notifySupported() ? Notification.permission : 'unsupported');
 
 // Tiny external store so every component sees permission / preference changes at once.
@@ -67,7 +68,7 @@ export function useDesktopNotify() {
 
 let swReg: Promise<ServiceWorkerRegistration | null> | null = null;
 function registerWorker() {
-  if (!swReg) swReg = 'serviceWorker' in navigator ? navigator.serviceWorker.register('/sw.js').catch(() => null) : Promise.resolve(null);
+  if (!swReg) swReg = !isNative && 'serviceWorker' in navigator ? navigator.serviceWorker.register('/sw.js').catch(() => null) : Promise.resolve(null);
   return swReg;
 }
 

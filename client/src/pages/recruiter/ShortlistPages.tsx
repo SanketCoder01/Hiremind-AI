@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { ListChecks, Trash2, GitCompareArrows, ChevronDown, Sparkles, AlertCircle, Users, FileText, Info, GraduationCap, Briefcase, Filter } from 'lucide-react';
+import { ListChecks, Trash2, FileDown, GitCompareArrows, ChevronDown, Sparkles, AlertCircle, Users, FileText, Info, GraduationCap, Briefcase, Filter } from 'lucide-react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Badge, Card, EmptyState, ErrorState, PageHeader, ScoreRing, SkeletonCards, Tabs } from '../../components/ui/Feedback';
 import { Button, IconButton } from '../../components/ui/Button';
@@ -139,9 +139,14 @@ export function ShortlistDetail() {
           </span>
         }
         actions={
-          <Button variant="secondary" icon={<GitCompareArrows className="size-4" />} disabled={selected.length < 2} onClick={() => nav(`/recruiter/compare?shortlist=${s.id}&ids=${selected.join(',')}`)}>
-            Compare selected ({selected.length})
-          </Button>
+          <>
+            <Button variant="secondary" icon={<FileDown className="size-4" />} to={`/recruiter/shortlists/${s.id}/report`}>
+              Report (PDF)
+            </Button>
+            <Button variant="secondary" icon={<GitCompareArrows className="size-4" />} disabled={selected.length < 2} onClick={() => nav(`/recruiter/compare?shortlist=${s.id}&ids=${selected.join(',')}`)}>
+              Compare selected ({selected.length})
+            </Button>
+          </>
         }
       />
       <div className="mb-5 flex flex-wrap items-start gap-2 rounded-xl border border-line bg-white px-4 py-3 text-[13px]">
@@ -238,7 +243,7 @@ function EntryCard({ e, shortlistId, selected, onToggle, onChanged, onInvite }: 
         </div>
         <div className="flex flex-wrap items-center gap-2 lg:flex-col lg:items-end">
           <PipelineBadge status={e.status} />
-          <StatusActions compact matchId={e.id} status={e.status} candidateName={e.candidate.fullName} onChanged={onChanged} onInvite={onInvite} />
+          <StatusActions compact matchId={e.id} status={e.status} candidateName={e.candidate.fullName} onChanged={onChanged} onInvite={onInvite} placement={e.candidate.placement} />
         </div>
       </div>
       <div className="flex flex-wrap items-center gap-2 border-t border-line bg-mist/40 px-5 py-2.5">

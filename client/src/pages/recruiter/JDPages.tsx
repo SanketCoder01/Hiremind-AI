@@ -424,7 +424,7 @@ export function JDDetail() {
         <EmptyState
           icon={<ScanSearch />}
           title="This JD hasn’t been analyzed yet"
-          description={data.llm.available ? `Requirements will be extracted with ${data.llm.provider} (${data.llm.model}).` : 'No LLM is configured on the server, so the rule-based engine will extract requirements. You can review and edit everything.'}
+          description="Hiremind will read the JD and list its mandatory, preferred and optional requirements. You can review and edit everything."
           action={
             <Button loading={busy === 'analyze'} onClick={analyze} icon={<ScanSearch className="size-4" />}>
               Analyze JD

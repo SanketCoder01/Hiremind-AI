@@ -5,6 +5,7 @@ import { Card, CardHeader, ErrorState, PageHeader, Skeleton, Badge, EmptyState }
 import { Button } from '../../components/ui/Button';
 import { ActivityTimeline, StatCard } from '../../components/shared';
 import { CountUp, PageTransition } from '../../components/fx';
+import { DonutChart } from '../../components/charts';
 import { useApi, useDocumentTitle } from '../../lib/hooks';
 import { useLiveEvent } from '../../lib/realtime';
 import { useAuth } from '../../lib/auth';
@@ -15,6 +16,7 @@ interface OverviewData {
   totals: { candidates: number; jdAnalyses: number; jds: number; shortlists: number; shortlisted: number; pendingInterviews: number };
   byState: { name: string; value: number }[];
   byRegion: { name: string; value: number }[];
+  placementSummary?: { name: string; value: number }[];
   topSkills: { name: string; value: number }[];
   pipeline: { status: string; label: string; value: number }[];
   recentJds: { id: string; title: string; status: string; createdAt: string; engine?: string; shortlists: number }[];
@@ -110,11 +112,19 @@ export default function RecruiterOverview() {
           </Card>
           <div className="grid gap-4">
             <Card>
-              <CardHeader title="Candidates by region" />
-              <div className="px-3 py-4">
-                <HBar data={data.byRegion} height={Math.max(150, data.byRegion.length * 30)} />
+              <CardHeader title="Candidates by region" description="Share of visible profiles" />
+              <div className="px-5 py-4">
+                <DonutChart data={data.byRegion} unit="candidates" centerLabel="candidates" height={170} />
               </div>
             </Card>
+            {data.placementSummary && (
+              <Card>
+                <CardHeader title="Placement status" description="Across all registered candidates" />
+                <div className="px-5 py-4">
+                  <DonutChart data={data.placementSummary} unit="candidates" centerLabel="candidates" height={170} colors={{ 'Not placed yet': '#2b6cc4', 'Placed · open to offers': '#12866f', 'Placed · not looking': '#c98a12' }} />
+                </div>
+              </Card>
+            )}
             <Card>
               <CardHeader title="Most common skills" />
               <div className="px-3 py-4">

@@ -108,6 +108,30 @@ export interface MatchEntry {
   updatedAt: string;
 }
 
+export interface Placement {
+  company: string;
+  jobTitle: string | null;
+  at: string;
+  byYou: boolean;
+}
+
+export interface PlacementInfo {
+  placed: boolean;
+  openToOffers: boolean;
+  placements: Placement[];
+}
+
+export interface LinkCheck {
+  url: string;
+  status: 'verified' | 'reachable' | 'mismatch' | 'not_found' | 'unreachable' | 'not_github' | 'error';
+  checkedAt: string;
+  repo?: { fullName: string; description?: string | null; stars: number; pushedAt?: string | null; languages: string[]; topics: string[] } | null;
+  profile?: { login: string; publicRepos: number; followers: number; languages: string[] } | null;
+  matchedSkills: string[];
+  unmatchedSkills: string[];
+  message: string;
+}
+
 export interface CandidateCardData {
   id: string;
   fullName: string;
@@ -127,6 +151,7 @@ export interface CandidateCardData {
   workModes: string[];
   preferredLocations: string[];
   experienceYears?: number;
+  placement?: PlacementInfo;
 }
 
 export interface Notification {

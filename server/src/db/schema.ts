@@ -311,6 +311,14 @@ CREATE TABLE IF NOT EXISTS messages (
   read_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_msg_conv ON messages(conversation_id, created_at);
+-- Extra indexes for large numbers of users (dashboards, placement, admin).
+CREATE INDEX IF NOT EXISTS idx_users_created ON users(created_at);
+CREATE INDEX IF NOT EXISTS idx_mr_shortlist_rank ON match_results(shortlist_id, rank);
+CREATE INDEX IF NOT EXISTS idx_mr_candidate_status ON match_results(candidate_id, status);
+CREATE INDEX IF NOT EXISTS idx_notif_user_created ON notifications(user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_jds_recruiter_created ON jds(recruiter_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_int_recruiter_status ON interviews(recruiter_id, status);
+CREATE INDEX IF NOT EXISTS idx_ev_candidate ON evidence_records(candidate_id);
 
 CREATE TABLE IF NOT EXISTS email_outbox (
   id TEXT PRIMARY KEY,
@@ -365,4 +373,9 @@ export const COLUMN_UPGRADES: { table: string; column: string; type: string }[] 
   { table: 'recruiter_profiles', column: 'linkedin_url', type: 'TEXT' },
   { table: 'recruiter_profiles', column: 'industry', type: 'TEXT' },
   { table: 'recruiter_profiles', column: 'about', type: 'TEXT' },
+  // Placement: candidates choose whether they are still open to offers after being selected.
+  { table: 'candidate_profiles', column: 'open_to_offers', type: 'INTEGER NOT NULL DEFAULT 1' },
+  // GitHub evidence check results (profile GitHub link and each project's repository).
+  { table: 'candidate_profiles', column: 'github_check', type: 'TEXT' },
+  { table: 'projects', column: 'link_check', type: 'TEXT' },
 ];

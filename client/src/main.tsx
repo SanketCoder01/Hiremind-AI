@@ -5,6 +5,9 @@ import '@fontsource-variable/bricolage-grotesque';
 import '@fontsource-variable/instrument-sans';
 import './index.css';
 import App from './App';
+import { initNative } from './lib/native';
+
+void initNative();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

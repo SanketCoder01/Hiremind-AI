@@ -1,15 +1,20 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { celebrate } from '../../components/fx/interactive';
-import { Wrench, FolderGit2, Briefcase, Award, Eye, EyeOff, Check, Circle, CalendarClock, ArrowRight, Bell, Video, MapPin, Phone } from 'lucide-react';
+import { Wrench, FolderGit2, Briefcase, Award, Eye, EyeOff, Check, Circle, CalendarClock, ArrowRight, Bell, Video, MapPin, Phone, PartyPopper } from 'lucide-react';
 import { Card, CardHeader, ErrorState, PageHeader, ProgressBar, Badge, Skeleton, ScoreRing } from '../../components/ui/Feedback';
 import { Button } from '../../components/ui/Button';
 import { ActivityTimeline, HiddenSkillsList, StatCard, PipelineBadge } from '../../components/shared';
 import { CountUp, PageTransition } from '../../components/fx';
+import { ColumnChart, DonutChart } from '../../components/charts';
+import { useToast } from '../../components/ui/Overlay';
+import { api, ApiError } from '../../lib/api';
+import { useAuth } from '../../lib/auth';
+import { ProfileSetupPrompt } from './ProfileSetupPrompt';
 import { useApi, useDocumentTitle } from '../../lib/hooks';
 import { useLiveEvent } from '../../lib/realtime';
 import { cn, modeLabel, timeAgo } from '../../lib/utils';
-import type { Activity, HiddenSkill, Interview, Notification, PipelineStatus } from '../../lib/types';
+import type { Activity, HiddenSkill, Interview, Notification, PipelineStatus, PlacementInfo } from '../../lib/types';
 
 interface OverviewData {
   name: string;
@@ -22,6 +27,66 @@ interface OverviewData {
   applications: { id: string; jobTitle: string; company: string | null; status: PipelineStatus; statusLabel: string; updatedAt: string; history: { status: string; label: string; at: string }[] }[];
   interviews: (Interview & { jobTitle: string; company: string })[];
   hiddenSkills: HiddenSkill[];
+  placement?: PlacementInfo;
+  resume?: { uploaded: boolean; readable: boolean };
+  charts?: { profileMix: { name: string; value: number }[]; skillsByCategory: { name: string; value: number }[]; applicationsByStatus: { name: string; value: number }[] };
+}
+
+/** Shown once a company has selected the candidate. They choose whether other companies may still make offers. */
+function PlacedBanner({ placement, onChange }: { placement: PlacementInfo; onChange: (p: PlacementInfo) => void }) {
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const toggle = async (v: boolean) => {
+    setBusy(true);
+    try {
+      const r = await api.put<{ placement: PlacementInfo }>('/candidate/offers', { openToOffers: v });
+      onChange(r.placement);
+      toast.success(v ? 'Open to more offers' : 'Marked as not looking', v ? 'Other companies can still shortlist you and make offers.' : 'Recruiters will see that you are not looking for more offers.');
+    } catch (e) {
+      toast.error('Could not update', (e as ApiError).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Card className="mb-4 flex flex-col gap-4 border-brand-200 bg-brand-50/60 p-5 sm:flex-row sm:items-center">
+      <span className="flex size-12 shrink-0 items-center justify-center rounded-full bg-brand-600 text-white">
+        <PartyPopper className="size-6" />
+      </span>
+      <div className="min-w-0 flex-1">
+        <h2 className="text-[17px] font-semibold text-ink">You're placed at {placement.placements.map((p) => p.company).join(', ')} 🎉</h2>
+        <p className="text-[13.5px] text-body">Other recruiters now see a “Placed” badge on your profile. Choose whether you still want offers from other companies.</p>
+      </div>
+      <div className={cn('shrink-0 sm:w-80', busy && 'pointer-events-none opacity-60')}>
+        <p className="mb-1.5 text-[13px] font-medium text-ink">
+          Open to more offers?{' '}
+          <span className={cn('ml-1 rounded-full px-2 py-0.5 text-[11.5px] font-semibold', placement.openToOffers ? 'bg-brand-600 text-white' : 'bg-[#9aa5ae] text-white')}>{placement.openToOffers ? 'ON' : 'OFF'}</span>
+        </p>
+        {/* Two clear choices instead of a small switch, so the current state is obvious. */}
+        <div role="radiogroup" aria-label="Open to more offers" className="grid grid-cols-2 gap-1 rounded-xl border border-line bg-white p-1">
+          {[
+            { v: true, label: 'Yes, open' },
+            { v: false, label: 'No, not looking' },
+          ].map((o) => {
+            const active = placement.openToOffers === o.v;
+            return (
+              <button
+                key={String(o.v)}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                onClick={() => !active && toggle(o.v)}
+                className={cn('rounded-lg px-3 py-2 text-[13px] font-medium transition-colors', active ? (o.v ? 'bg-brand-600 text-white shadow-sm' : 'bg-ink text-white shadow-sm') : 'text-body hover:bg-mist')}
+              >
+                {o.label}
+              </button>
+            );
+          })}
+        </div>
+        <p className="mt-1.5 text-[12px] text-muted">{placement.openToOffers ? 'Other companies can still shortlist and select you.' : 'Recruiters see “Not looking” on your profile.'}</p>
+      </div>
+    </Card>
+  );
 }
 
 const CHECK_LINKS: Record<string, string> = {
@@ -39,7 +104,8 @@ const CHECK_LINKS: Record<string, string> = {
 
 export default function CandidateOverview() {
   useDocumentTitle('Overview');
-  const { data, loading, error, reload } = useApi<OverviewData>('/candidate/overview');
+  const { data, loading, error, reload, setData } = useApi<OverviewData>('/candidate/overview');
+  const { user } = useAuth();
   useLiveEvent(['notification'], () => reload());
 
   // Celebrate real milestones once: a "selected" decision, or reaching a 100% complete profile.
@@ -87,6 +153,18 @@ export default function CandidateOverview() {
         }
       />
 
+      {data.placement?.placed && (
+        <PlacedBanner
+          placement={data.placement}
+          onChange={(p) => {
+            setData((d) => (d ? { ...d, placement: p } : d));
+            // Fetch again so any older background refresh cannot bring back the previous value.
+            reload();
+          }}
+        />
+      )}
+      {user && <ProfileSetupPrompt userId={user.id} completion={data.completion.percent} counts={data.counts} resume={data.resume} onSaved={reload} />}
+
       <div className="grid gap-4 lg:grid-cols-[1.2fr_1fr]">
         <Card className="flex flex-col gap-6 p-6 sm:flex-row sm:items-center">
           <ScoreRing value={data.completion.percent} size={112} stroke={9} label="Profile completion" />
@@ -117,6 +195,33 @@ export default function CandidateOverview() {
           <StatCard icon={<Award />} label="Certifications" value={<CountUp to={data.counts.certifications} />} to="/candidate/certifications" />
         </div>
       </div>
+
+      {data.charts && (
+        <div className="mt-4 grid gap-4 lg:grid-cols-3">
+          <Card>
+            <CardHeader title="Your profile at a glance" description="What recruiters can see as evidence" />
+            <div className="px-5 py-4">
+              <DonutChart data={data.charts.profileMix} centerLabel="items" />
+            </div>
+          </Card>
+          <Card>
+            <CardHeader title="Skills by category" description="Spread of the skills you listed" />
+            <div className="px-5 py-4">
+              <ColumnChart data={data.charts.skillsByCategory} unit="skills" />
+            </div>
+          </Card>
+          <Card>
+            <CardHeader title="Recruitment progress" description="Where you stand with each company" />
+            <div className="px-5 py-4">
+              {data.charts.applicationsByStatus.length ? (
+                <DonutChart data={data.charts.applicationsByStatus} centerLabel="companies" unit="companies" />
+              ) : (
+                <p className="py-10 text-center text-[13.5px] text-muted">No recruiter has shortlisted you yet. Complete your profile to appear in more searches.</p>
+              )}
+            </div>
+          </Card>
+        </div>
+      )}
 
       {(data.applications.length > 0 || data.interviews.length > 0) && (
         <div className="mt-4 grid gap-4 lg:grid-cols-2">

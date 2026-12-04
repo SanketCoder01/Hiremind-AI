@@ -4,6 +4,7 @@
  * `Authorization: Bearer <token>`. We verify it with Supabase (secret key, server-side),
  * then make sure a matching row exists in our `users` table (same id as auth.users.id).
  */
+import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 import { getDb, now } from '../db/index.js';
 import { supabase, pushToRecruiters } from '../lib/supabase.js';
@@ -27,22 +28,40 @@ interface AuthUser {
   user_metadata?: Record<string, any>;
 }
 
-const cache = new Map<string, { user: AuthUser; exp: number }>();
+// Verified tokens are cached briefly so a busy user does not cost a Supabase call per request.
+// Keys are SHA-256 hashes (raw tokens are never kept in memory as map keys). The map is bounded:
+// when full, the oldest entries are dropped first (Map keeps insertion order).
+const TOKEN_TTL_MS = 60_000;
+const MAX_CACHED = 50_000;
+const cache = new Map<string, { user: AuthUser; row?: any; exp: number }>();
+const keyOf = (token: string) => crypto.createHash('sha256').update(token).digest('hex');
 
-/** Verify a Supabase access token. Results are cached for 30 s to avoid a network call per request. */
+function remember(key: string, entry: { user: AuthUser; row?: any; exp: number }) {
+  cache.delete(key);
+  cache.set(key, entry);
+  if (cache.size > MAX_CACHED) {
+    let drop = Math.ceil(MAX_CACHED * 0.1);
+    for (const k of cache.keys()) {
+      cache.delete(k);
+      if (--drop <= 0) break;
+    }
+  }
+}
+
+/** Verify a Supabase access token (cached for 60 s). */
 export async function verifySupabaseToken(token: string): Promise<AuthUser | null> {
-  const hit = cache.get(token);
+  const key = keyOf(token);
+  const hit = cache.get(key);
   if (hit && hit.exp > Date.now()) return hit.user;
   const sb = await supabase();
   if (!sb) throw new Error('Supabase is not configured on the server');
   const { data, error } = await sb.auth.getUser(token);
   if (error || !data?.user) return null;
-  if (cache.size > 5000) cache.clear();
-  cache.set(token, { user: data.user, exp: Date.now() + 30_000 });
+  remember(key, { user: data.user, exp: Date.now() + TOKEN_TTL_MS });
   return data.user;
 }
 
-export const forgetToken = (token: string) => cache.delete(token);
+export const forgetToken = (token: string) => cache.delete(keyOf(token));
 
 /** Create our profile rows the first time a Supabase user calls the API. */
 export async function ensureUserRow(au: AuthUser) {
@@ -87,7 +106,15 @@ export function requireAuth(req: Request, res: Response, next: NextFunction) {
   verifySupabaseToken(token)
     .then(async (au) => {
       if (!au) return res.status(401).json({ error: 'Your session has expired. Please sign in again.' });
-      const row = await ensureUserRow(au);
+      // Reuse the user row cached with the token; otherwise load (or create) it once.
+      const key = keyOf(token);
+      const hit = cache.get(key);
+      let row = hit?.row;
+      if (!row) {
+        row = await ensureUserRow(au);
+        if (hit) hit.row = row;
+      }
+      if (!row) return res.status(401).json({ error: 'Your account was not found. Please sign in again.' });
       (req as AuthedRequest).user = { sub: row.id, role: row.role, email: row.email, name: row.full_name, emailVerified: !!row.email_verified };
       next();
     })

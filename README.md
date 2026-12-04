@@ -117,3 +117,43 @@ supabase/schema.sql        same schema for the SQL editor
 
 - The ReactBits and MotionSites skills were not available when this was built. Equivalent components are in `client/src/components/fx` and can be swapped for the official ones.
 - `npm run typecheck --prefix client` / `--prefix server` runs the TypeScript checker. `npm run build` uses Vite only, so a type warning won't block a build.
+
+## 10. New features (December 2026)
+
+| Feature | Where | How it works |
+|---|---|---|
+| **Separate candidate & recruiter logins** | Whole app | Each role keeps its own saved session (`hiremind-auth-candidate` / `hiremind-auth-recruiter`). `/candidate/*` pages always use the candidate session and `/recruiter/*` pages the recruiter session, so logging in as one never logs the other out. Test it with one tab per role. |
+| **Placed status + "open to more offers"** | Candidate dashboard, recruiter candidate cards / profile / shortlist | When any company marks a candidate *Selected*, other recruiters see **"Placed at <company>"**. The candidate gets a banner with an **Open to more offers** switch. Recruiters can still shortlist or select a placed candidate; they are asked to confirm first. |
+| **Dashboard charts** | Candidate & recruiter overview | Donut and bar charts (profile mix, skills by category, recruitment progress, candidates by region, placement status). Colours were checked for colour-blind readability. |
+| **Admin panel (private link)** | `http://localhost:5173/admin-hiremind` | Not linked anywhere. Set `ADMIN_KEY=<passcode of 10+ characters>` in `server/.env` and restart. Shows companies, students, placed / not placed, placement rate, sign-ups per day, students by state/region, hires by company, latest sign-ups and placements. Refreshes every 5 seconds. Read-only. |
+| **GitHub evidence check** | Recruiter: candidate profile → *Verify GitHub links*. Candidate: Projects → *Check my GitHub links* | Uses the public GitHub API to check that each repository exists and that its languages match the claimed technologies: *GitHub verified*, *Language mismatch*, *Not found*. Optional: `GITHUB_TOKEN=` in `server/.env` raises GitHub's limit from 60 to 5,000 checks per hour. The matching score is unchanged; this is an extra trust signal. |
+| **Resume auto-fill** | Candidate → Portfolio & links → *Auto-fill profile from resume* (also offered right after uploading) | Rule-based parser (no LLM) reads the resume text and suggests skills, education, projects, internships, certifications, links and summary. The candidate unticks anything wrong and saves. Items missing required details are skipped and listed. |
+| **Shortlist report (PDF)** | Shortlist page → *Report (PDF)* | Clean A4 report: summary numbers, requirements, ranked table, and per-candidate evidence. *Download PDF* uses the browser's Save as PDF. |
+
+New database columns (`candidate_profiles.open_to_offers`, `candidate_profiles.github_check`, `projects.link_check`) are added automatically when the server starts. `supabase/schema.sql` has the same `ALTER TABLE` lines.
+
+## 11. Built for many users (scale & security)
+
+**Scale**
+- **Shared candidate cache:** recruiter dashboards, search, matching and the assistant share one in-memory copy of the candidate pool (refreshed after every candidate change, or every 60 s). 1,000 simultaneous requests cost one database load.
+- **Paginated search:** the candidate database returns 50 cards per page; the expensive per-card work is only done for that page.
+- **Matching in worker threads:** JD matching runs in background threads (`MATCH_CONCURRENCY`, default 2), so the API stays responsive while a large pool is scored (20,000 candidates ≈ 1–2 s).
+- **Realtime that scales:** broadcast-only (no per-row database subscriptions). "Candidates changed" signals are throttled to one per 10 s and each recruiter's browser refetches after a random 0–4 s delay, avoiding refetch storms.
+- **Database:** chunked ID queries (no bind-parameter limit), extra indexes, configurable pool (`DB_POOL_MAX`) and a 20 s statement timeout. With several server instances, use Supabase's pooler connection string (port 6543).
+- **Cached sign-in checks:** verified sessions and user rows are cached for 60 s (bounded, hashed keys).
+
+**Security**
+- Per-user rate limits (not per IP, so a shared college Wi-Fi is fine), plus tighter limits on matching, assistant, uploads, link checks, messages and the contact form.
+- Content-Security-Policy and other security headers (Helmet); set `TRUST_PROXY=1` behind a proxy/load balancer.
+- Uploads are checked by their real content (magic bytes), not only the file extension.
+- Link checks cannot reach local or private network addresses (SSRF protection); redirects are re-checked.
+- Admin panel: passcode of at least 10 characters, timing-safe comparison, rate limited, read-only.
+- Unchanged and still in place: Supabase-verified tokens, fixed roles, ownership checks on every match/interview/conversation, hidden profiles, row-level security, random file names.
+
+Tested: 14 automated tests (`npm test` in `server/`), and a load test with 5,000 candidates / 200 recruiters.
+
+## 12. Mobile app (Android & iOS)
+
+The website is also packaged as the **Hiremind AI** app with Capacitor (`client/android`, `client/ios`).
+Set the live server address in `client/.env.mobile`, then run `npm run android` inside `client`.
+Full step-by-step guide: [MOBILE_APP.md](MOBILE_APP.md).

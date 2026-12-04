@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { ArrowRight, Check, FileUp, ScanSearch, ListChecks, UserCheck, UserPlus, FolderGit2, Eye, Sparkles, Bot, GitCompareArrows, MapPinned, BellRing, ShieldCheck, Minus, X } from 'lucide-react';
 import { Button } from '../../components/ui/Button';
 import { BlurText, DotField, Magnetic, Reveal, SplitText } from '../../components/fx';
-import { BentoCard, CardSwap, FloatingSkills, GlareCard, InView, RotatingText, ScrollReveal, ScrollVelocity, StarBorder, StickySteps, Ticker } from '../../components/fx/interactive';
+import { BentoCard, CardSwap, GlareCard, InView, RotatingText, ScrollReveal, ScrollVelocity, StarBorder, StickySteps, Ticker } from '../../components/fx/interactive';
 import { CandidateStepVisual, ExampleMatchCard, RecruiterStepVisual } from '../../components/illustrations/StepVisuals';
 import { Tabs } from '../../components/ui/Feedback';
 import { EvidenceTrace } from '../../components/illustrations/EvidenceTrace';
@@ -46,7 +46,6 @@ function Hero() {
       <div className="absolute inset-0 [mask-image:radial-gradient(ellipse_at_70%_40%,black,transparent_70%)]">
         <DotField />
       </div>
-      <FloatingSkills lanes={[1.5, 6.5, 91, 96]} />
       <div className="relative z-10 mx-auto grid max-w-7xl items-center gap-14 px-4 pb-28 pt-28 sm:px-6 lg:grid-cols-[1.05fr_1fr] lg:pb-28 lg:pt-20">
         <div>
           <SplitText text="Smarter hiring starts with real candidate evidence." className="max-w-[16ch] text-[42px] font-semibold leading-[1.02] tracking-[-0.03em] sm:text-[58px] lg:text-[66px]" />

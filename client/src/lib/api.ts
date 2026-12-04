@@ -1,4 +1,5 @@
-import { getAccessToken } from './supabase';
+import { getAccessToken, type Slot } from './supabase';
+import { apiUrl, isNative } from './native';
 
 export class ApiError extends Error {
   constructor(public status: number, message: string, public fields?: Record<string, string>) {
@@ -9,18 +10,18 @@ export class ApiError extends Error {
 let onUnauthorized: (() => void) | null = null;
 export const setUnauthorizedHandler = (fn: () => void) => (onUnauthorized = fn);
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const token = await getAccessToken();
+async function request<T>(method: string, path: string, body?: unknown, slot?: Slot): Promise<T> {
+  const token = await getAccessToken(slot);
   const isForm = typeof FormData !== 'undefined' && body instanceof FormData;
   let res: Response;
   try {
-    res = await fetch(`/api${path}`, {
+    res = await fetch(apiUrl(`/api${path}`), {
       method,
       headers: { ...(isForm || body === undefined ? {} : { 'content-type': 'application/json' }), ...(token ? { authorization: `Bearer ${token}` } : {}) },
       body: body === undefined ? undefined : isForm ? (body as FormData) : JSON.stringify(body),
     });
   } catch {
-    throw new ApiError(0, 'Cannot reach the Hiremind server. Check that the API is running (npm run dev in /server).');
+    throw new ApiError(0, isNative ? 'Cannot reach the Hiremind server. Check your internet connection and try again.' : 'Cannot reach the Hiremind server. Check that the API is running (npm run dev in /server).');
   }
   const text = await res.text();
   let data: any = null;
@@ -37,7 +38,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 }
 
 export const api = {
-  get: <T>(p: string) => request<T>('GET', p),
+  get: <T>(p: string, slot?: Slot) => request<T>('GET', p, undefined, slot),
   post: <T>(p: string, b?: unknown) => request<T>('POST', p, b ?? {}),
   put: <T>(p: string, b?: unknown) => request<T>('PUT', p, b ?? {}),
   patch: <T>(p: string, b?: unknown) => request<T>('PATCH', p, b ?? {}),

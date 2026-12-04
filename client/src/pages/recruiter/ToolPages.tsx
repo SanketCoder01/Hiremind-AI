@@ -641,25 +641,9 @@ export function RecruiterProfile() {
 
 export function RecruiterSettings() {
   useDocumentTitle('Settings');
-  const meta = useMeta();
   return (
     <PageTransition>
-      <PageHeader title="Settings" description="Security, data and the AI engine this server uses." />
-      <Card className="mb-6 p-6">
-        <h2 className="flex items-center gap-2 text-[17px] font-semibold">
-          <Sparkles className="size-4 text-brand-600" /> AI engine
-        </h2>
-        <p className="mt-2 text-[14px] text-body">
-          {meta?.llm.available ? (
-            <>JD extraction, assistant interpretation and comparison explanations use <b>{meta.llm.provider}</b> ({meta.llm.model}). Matching and evidence scoring are always deterministic and traceable.</>
-          ) : (
-            <>No LLM is configured, so the clearly-labelled rule-based engine is used. Set <code className="rounded bg-mist px-1">LLM_PROVIDER</code> and an API key in <code className="rounded bg-mist px-1">server/.env</code> to enable it.</>
-          )}
-        </p>
-        <p className="mt-2 flex items-center gap-2 text-[13px] text-muted">
-          <Users className="size-4" /> Protected characteristics (gender, age, religion, caste) are never part of the matching input.
-        </p>
-      </Card>
+      <PageHeader title="Settings" description="Password, security and your account data." />
       <AccountSecurity />
     </PageTransition>
   );

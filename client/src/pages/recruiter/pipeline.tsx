@@ -7,7 +7,7 @@ import { Modal, useConfirm, useToast } from '../../components/ui/Overlay';
 import { api, ApiError } from '../../lib/api';
 import { celebrate } from '../../components/fx/interactive';
 import { STATUS_LABEL, cn, nextStatuses } from '../../lib/utils';
-import type { Interview, PipelineStatus } from '../../lib/types';
+import type { Interview, PipelineStatus, PlacementInfo } from '../../lib/types';
 
 const STATUS_COPY: Partial<Record<PipelineStatus, { confirm: string; tone?: 'danger' }>> = {
   shortlisted: { confirm: 'The candidate will be notified that they have been shortlisted.' },
@@ -17,7 +17,7 @@ const STATUS_COPY: Partial<Record<PipelineStatus, { confirm: string; tone?: 'dan
 };
 
 /** Status change control with confirmation for every candidate-visible change. */
-export function StatusActions({ matchId, status, candidateName, onChanged, onInvite, compact }: { matchId: string; status: PipelineStatus; candidateName: string; onChanged: () => void; onInvite: () => void; compact?: boolean }) {
+export function StatusActions({ matchId, status, candidateName, onChanged, onInvite, compact, placement }: { matchId: string; status: PipelineStatus; candidateName: string; onChanged: () => void; onInvite: () => void; compact?: boolean; placement?: PlacementInfo | null }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const confirm = useConfirm();
@@ -25,6 +25,19 @@ export function StatusActions({ matchId, status, candidateName, onChanged, onInv
   const options = nextStatuses(status).filter((s) => s !== 'interview_scheduled');
   const change = async (to: PipelineStatus) => {
     setOpen(false);
+    // Already placed with another company: the recruiter can still try to make an offer.
+    const elsewhere = placement?.placed ? placement.placements.filter((p) => !p.byYou) : [];
+    if (elsewhere.length && to !== 'rejected') {
+      const where = elsewhere.map((p) => p.company).join(', ');
+      const ok = await confirm({
+        title: `${candidateName} is already placed`,
+        message: placement!.openToOffers
+          ? `${candidateName} has been selected by ${where}, but is open to more offers. Do you want to try to make an offer?`
+          : `${candidateName} has been selected by ${where} and has said they are not looking for more offers. You can still try, but they may decline. Continue?`,
+        confirmLabel: 'Try to make an offer',
+      });
+      if (!ok) return;
+    }
     if (to === 'interview_invited') return onInvite();
     const copy = STATUS_COPY[to];
     if (!(await confirm({ title: `${STATUS_LABEL[to]}: ${candidateName}?`, message: copy?.confirm || 'The candidate will be notified of this status change.', confirmLabel: STATUS_LABEL[to], tone: copy?.tone }))) return;

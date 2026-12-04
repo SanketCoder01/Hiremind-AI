@@ -1,10 +1,10 @@
 import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import { FolderGit2, Briefcase, Award, GraduationCap, Wrench, FileText, MapPin, ExternalLink, Sparkles, CheckCircle2, AlertCircle, CircleDashed, HelpCircle, Link2Off, Activity as ActivityIcon, Bell, UserPlus, FilePlus2, ScanSearch, ListChecks, CalendarCheck, MessageSquare, ShieldCheck, Settings2 } from 'lucide-react';
+import { FolderGit2, Briefcase, Award, GraduationCap, Wrench, FileText, MapPin, ExternalLink, Sparkles, CheckCircle2, AlertCircle, CircleDashed, HelpCircle, Link2Off, Activity as ActivityIcon, Bell, UserPlus, FilePlus2, ScanSearch, ListChecks, CalendarCheck, MessageSquare, ShieldCheck, Settings2, BadgeCheck, Handshake, GitBranch, TriangleAlert, XCircle, Clock } from 'lucide-react';
 import { Badge, Avatar, Card } from './ui/Feedback';
 import { AnimatedList } from './fx';
 import { cn, STATUS_LABEL, timeAgo } from '../lib/utils';
-import type { Activity, CandidateCardData, Evidence, HiddenSkill, PipelineStatus, RequirementResult } from '../lib/types';
+import type { Activity, CandidateCardData, Evidence, HiddenSkill, LinkCheck, PipelineStatus, PlacementInfo, RequirementResult } from '../lib/types';
 
 export const SOURCE_ICON: Record<string, ReactNode> = {
   project: <FolderGit2 />,
@@ -121,6 +121,64 @@ export function HiddenSkillsList({ items, compact }: { items: HiddenSkill[]; com
   );
 }
 
+/** Result of the GitHub evidence check for one link. */
+export function LinkCheckBadge({ check, detail = false }: { check?: LinkCheck | null; detail?: boolean }) {
+  if (!check) return <Badge tone="neutral" icon={<Clock />}>Not checked yet</Badge>;
+  const map: Record<LinkCheck['status'], { tone: 'brand' | 'claim' | 'miss' | 'neutral' | 'info'; label: string; icon: ReactNode }> = {
+    verified: { tone: 'brand', label: check.repo || check.profile ? 'GitHub verified' : 'Link verified', icon: <BadgeCheck /> },
+    reachable: { tone: 'info', label: 'Link works', icon: <CheckCircle2 /> },
+    mismatch: { tone: 'claim', label: 'Language mismatch', icon: <TriangleAlert /> },
+    not_found: { tone: 'miss', label: 'Not found', icon: <XCircle /> },
+    unreachable: { tone: 'neutral', label: 'Could not reach', icon: <Link2Off /> },
+    not_github: { tone: 'neutral', label: 'Not a GitHub link', icon: <Link2Off /> },
+    error: { tone: 'neutral', label: 'Check failed', icon: <AlertCircle /> },
+  };
+  const m = map[check.status] || map.error;
+  const langs = check.repo?.languages || check.profile?.languages || [];
+  return (
+    <span className="inline-flex flex-col gap-1">
+      <span title={check.message}>
+        <Badge tone={m.tone} icon={m.icon}>
+          {m.label}
+        </Badge>
+      </span>
+      {detail && (
+        <span className="text-[12px] text-muted">
+          {check.message}
+          {langs.length > 0 && (
+            <span className="ml-1 inline-flex items-center gap-1">
+              <GitBranch className="size-3" /> {langs.slice(0, 6).join(', ')}
+            </span>
+          )}
+        </span>
+      )}
+    </span>
+  );
+}
+
+/** "Placed at <company>" badge shown to recruiters, plus whether the candidate is still open to offers. */
+export function PlacementBadge({ p, showOpen = true }: { p?: PlacementInfo | null; showOpen?: boolean }) {
+  if (!p?.placed) return null;
+  const first = p.placements[0];
+  const more = p.placements.length - 1;
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1">
+      <Badge tone="brand" icon={<BadgeCheck />}>
+        {first.byYou ? 'Hired by you' : `Placed at ${first.company}`}
+        {more > 0 ? ` +${more}` : ''}
+      </Badge>
+      {showOpen &&
+        (p.openToOffers ? (
+          <Badge tone="info" icon={<Handshake />}>
+            Open to more offers
+          </Badge>
+        ) : (
+          <Badge tone="claim">Not looking</Badge>
+        ))}
+    </span>
+  );
+}
+
 export function PipelineBadge({ status }: { status: PipelineStatus }) {
   const tone = status === 'selected' ? 'brand' : status === 'rejected' ? 'miss' : status === 'matched' ? 'neutral' : 'info';
   return <Badge tone={tone}>{STATUS_LABEL[status]}</Badge>;
@@ -195,6 +253,7 @@ export function CandidateMini({ c, right, to }: { c: CandidateCardData; right?: 
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="truncate font-semibold text-ink">{c.fullName}</span>
+          <PlacementBadge p={c.placement} />
         </div>
         <p className="truncate text-[13px] text-muted">{c.headline || c.education || 'Candidate'}</p>
         <p className="mt-0.5 flex items-center gap-1 text-[12.5px] text-muted">
@@ -233,8 +292,4 @@ export const EngineBadge = ({ engine, model }: { engine: 'llm' | 'rules'; model?
     <Badge tone="brand" icon={<Sparkles />}>
       LLM · {model}
     </Badge>
-  ) : (
-    <Badge tone="claim" icon={<Bell />}>
-      Rule-based engine — no LLM configured
-    </Badge>
-  );
+  ) : null;

@@ -4,10 +4,13 @@ import { z } from 'zod';
 import { getDb, id, now, toJson, fromJson } from '../db/index.js';
 import { ah, HttpError } from '../lib/http.js';
 import { requireAuth, requireRole, uid } from '../middleware/auth.js';
-import { candidateCard, loadBundles } from '../services/candidates.js';
+import { candidateCard, loadBundles, getCandidatePool, candidatePoolVersion } from '../services/candidates.js';
 import { logActivity, notify, STATUS_FLOW, STATUS_LABEL, type PipelineStatus } from '../services/notify.js';
 import { getAnalysis, parseMatchRow, runMatching } from '../services/matching.js';
 import { changeStatus, getOwnedMatch } from '../services/pipeline.js';
+import { getPlacement, getPlacements, placementCounts } from '../services/placement.js';
+import type { CandidateBundle } from '../ai/types.js';
+import { verifyCandidateLinks } from '../services/linkcheck.js';
 import { analyzeJD, sanitizeAnalysis } from '../ai/jdAnalyzer.js';
 import { detectHiddenSkills, collectSkillEvidence, experienceSummary, isDemonstrated } from '../ai/evidence.js';
 import { applyFilters, describeFilters, interpretQuery } from '../ai/assistant.js';
@@ -15,7 +18,7 @@ import { buildComparison, comparisonNarrative } from '../ai/comparison.js';
 import { canonicalSkill, degreeLevel, EDU_LEVELS, regionOf, type EduLevel } from '../ai/taxonomy.js';
 import { llmInfo } from '../ai/llm.js';
 import { ensureConversation, sendMessage } from './messages.js';
-import { deleteStoredFile, extractText, sendStoredFile, storeFile, uploadJd } from '../lib/files.js';
+import { assertFileContent, deleteStoredFile, extractText, sendStoredFile, storeFile, uploadJd } from '../lib/files.js';
 import { mapActivity, mapInterview } from './candidate.js';
 import type { MatchResult } from '../ai/types.js';
 
@@ -29,45 +32,74 @@ const count = (rows: { k: string }[]) => {
 };
 
 // ---------- Overview ----------
+// Candidate-wide dashboard numbers are the same for every recruiter: compute them once per
+// candidate-pool change (or every 30 s) instead of once per recruiter per page load.
+let gCache: { at: number; version: number; data: any } | null = null;
+let gLoading: Promise<any> | null = null;
+async function globalStats() {
+  if (gCache && gCache.version === candidatePoolVersion() && Date.now() - gCache.at < 30_000) return gCache.data;
+  if (gLoading) return gLoading;
+  const v = candidatePoolVersion();
+  gLoading = (async () => {
+    const [cands, pc] = await Promise.all([getCandidatePool(), placementCounts()]);
+    const data = {
+      candidates: cands.length,
+      byState: count(cands.map((c) => ({ k: c.state || 'Unknown' }))),
+      byRegion: count(cands.map((c) => ({ k: regionOf(c.state) }))),
+      topSkills: count(cands.flatMap((c) => c.skills.map((s) => ({ k: s.name })))).slice(0, 10),
+      placementSummary: [
+        { name: 'Not placed yet', value: Math.max(0, pc.total - pc.placedOpen - pc.placedClosed) },
+        { name: 'Placed · open to offers', value: pc.placedOpen },
+        { name: 'Placed · not looking', value: pc.placedClosed },
+      ],
+    };
+    gCache = { at: Date.now(), version: v, data };
+    return data;
+  })().finally(() => {
+    gLoading = null;
+  });
+  return gLoading;
+}
 r.get(
   '/overview',
   ah(async (req, res) => {
     const me = uid(req);
     const db = await getDb();
-    const cands = await loadBundles();
-    const n = async (sql: string, p: unknown[] = [me]) => Number((await db.get<{ n: number }>(sql, p))?.n || 0);
-    const pipeline = await db.all(
-      `SELECT mr.status AS k FROM match_results mr JOIN shortlists s ON s.id = mr.shortlist_id WHERE s.recruiter_id = $1 AND mr.eligible = 1`,
+    // Platform-wide numbers are shared by every recruiter, so they are cached (see globalStats).
+    // Recruiter-specific counts in one query; lists 4 at a time (Supabase's session pooler has ~15 connections).
+    const g = await globalStats();
+    const c: any = await db.get(
+      `SELECT
+         (SELECT COUNT(*) FROM jd_analyses a JOIN jds j ON j.id = a.jd_id WHERE j.recruiter_id = $1) AS jd_analyses,
+         (SELECT COUNT(*) FROM jds WHERE recruiter_id = $1) AS jds,
+         (SELECT COUNT(*) FROM shortlists WHERE recruiter_id = $1) AS shortlists,
+         (SELECT COUNT(DISTINCT mr.candidate_id) FROM match_results mr JOIN shortlists s ON s.id = mr.shortlist_id WHERE s.recruiter_id = $1 AND mr.status NOT IN ('matched','rejected')) AS shortlisted,
+         (SELECT COUNT(*) FROM interviews WHERE recruiter_id = $1 AND status IN ('invited','scheduled')) AS pending_interviews`,
       [me]
     );
+    const [jdAnalyses, jds, shortlists, shortlisted, pendingInterviews] = ['jd_analyses', 'jds', 'shortlists', 'shortlisted', 'pending_interviews'].map((k) => Number(c?.[k] || 0));
+    const [pipeline, recentJds, activities, upcoming] = await Promise.all([
+      db.all(`SELECT mr.status AS k FROM match_results mr JOIN shortlists s ON s.id = mr.shortlist_id WHERE s.recruiter_id = $1 AND mr.eligible = 1`, [me]),
+      db.all(
+        `SELECT j.id, j.title, j.status, j.created_at, a.engine, (SELECT COUNT(*) FROM shortlists s WHERE s.jd_id = j.id) AS shortlists
+           FROM jds j LEFT JOIN jd_analyses a ON a.jd_id = j.id WHERE j.recruiter_id = $1 ORDER BY j.created_at DESC LIMIT 5`,
+        [me]
+      ),
+      db.all(`SELECT * FROM activities WHERE user_id = $1 ORDER BY created_at DESC LIMIT 8`, [me]),
+      db.all(
+        `SELECT i.*, u.full_name, s.requirements_snapshot FROM interviews i JOIN users u ON u.id = i.candidate_id JOIN match_results mr ON mr.id = i.match_result_id JOIN shortlists s ON s.id = mr.shortlist_id
+          WHERE i.recruiter_id = $1 AND i.status IN ('invited','scheduled') ORDER BY i.scheduled_date LIMIT 5`,
+        [me]
+      ),
+    ]);
     const statusCounts = Object.fromEntries(STATUS_FLOW.map((s) => [s, 0]));
     for (const p of pipeline) statusCounts[p.k] = (statusCounts[p.k] || 0) + 1;
-    const skillRows = cands.flatMap((c) => c.skills.map((s) => ({ k: s.name })));
-    const recentJds = await db.all(
-      `SELECT j.id, j.title, j.status, j.created_at, a.engine, (SELECT COUNT(*) FROM shortlists s WHERE s.jd_id = j.id) AS shortlists
-         FROM jds j LEFT JOIN jd_analyses a ON a.jd_id = j.id WHERE j.recruiter_id = $1 ORDER BY j.created_at DESC LIMIT 5`,
-      [me]
-    );
-    const activities = await db.all(`SELECT * FROM activities WHERE user_id = $1 ORDER BY created_at DESC LIMIT 8`, [me]);
-    const upcoming = await db.all(
-      `SELECT i.*, u.full_name, s.requirements_snapshot FROM interviews i JOIN users u ON u.id = i.candidate_id JOIN match_results mr ON mr.id = i.match_result_id JOIN shortlists s ON s.id = mr.shortlist_id
-        WHERE i.recruiter_id = $1 AND i.status IN ('invited','scheduled') ORDER BY i.scheduled_date LIMIT 5`,
-      [me]
-    );
     res.json({
-      totals: {
-        candidates: cands.length,
-        jdAnalyses: await n(`SELECT COUNT(*) AS n FROM jd_analyses a JOIN jds j ON j.id = a.jd_id WHERE j.recruiter_id = $1`),
-        jds: await n(`SELECT COUNT(*) AS n FROM jds WHERE recruiter_id = $1`),
-        shortlists: await n(`SELECT COUNT(*) AS n FROM shortlists WHERE recruiter_id = $1`),
-        shortlisted: await n(
-          `SELECT COUNT(DISTINCT mr.candidate_id) AS n FROM match_results mr JOIN shortlists s ON s.id = mr.shortlist_id WHERE s.recruiter_id = $1 AND mr.status NOT IN ('matched','rejected')`
-        ),
-        pendingInterviews: await n(`SELECT COUNT(*) AS n FROM interviews WHERE recruiter_id = $1 AND status IN ('invited','scheduled')`),
-      },
-      byState: count(cands.map((c) => ({ k: c.state || 'Unknown' }))),
-      byRegion: count(cands.map((c) => ({ k: regionOf(c.state) }))),
-      topSkills: count(skillRows).slice(0, 10),
+      placementSummary: g.placementSummary,
+      totals: { candidates: g.candidates, jdAnalyses, jds, shortlists, shortlisted, pendingInterviews },
+      byState: g.byState,
+      byRegion: g.byRegion,
+      topSkills: g.topSkills,
       pipeline: STATUS_FLOW.map((s) => ({ status: s, label: STATUS_LABEL[s], value: statusCounts[s] || 0 })),
       recentJds: recentJds.map((j) => ({ id: j.id, title: j.title, status: j.status, createdAt: j.created_at, engine: j.engine, shortlists: Number(j.shortlists) })),
       activities: activities.map(mapActivity),
@@ -91,6 +123,7 @@ r.get(
   ah(async (req, res) => {
     const db = await getDb();
     const u = await db.get(`SELECT full_name, email FROM users WHERE id = $1`, [uid(req)]);
+    if (!u) throw new HttpError(404, 'Account not found');
     const p = (await db.get(`SELECT * FROM recruiter_profiles WHERE user_id = $1`, [uid(req)])) || {};
     res.json({
       profile: {
@@ -111,8 +144,8 @@ r.put(
         phone: z.union([z.literal(''), z.string().trim().regex(/^\+?[0-9 -]{7,15}$/, 'Enter a valid phone number')]).optional().default(''),
         city: z.string().trim().max(80).optional().default(''),
         state: z.string().trim().max(80).optional().default(''),
-        website: z.union([z.literal(''), z.string().trim().url('Enter a valid URL')]).optional().default(''),
-        linkedinUrl: z.union([z.literal(''), z.string().trim().url('Enter a valid URL')]).optional().default(''),
+        website: z.union([z.literal(''), z.string().trim().max(500).url('Enter a valid URL')]).optional().default(''),
+        linkedinUrl: z.union([z.literal(''), z.string().trim().max(500).url('Enter a valid URL')]).optional().default(''),
         industry: z.string().trim().max(120).optional().default(''),
         about: z.string().trim().max(2000).optional().default(''),
       })
@@ -146,7 +179,7 @@ r.get(
     const prefLoc = (q.preferredLocation || '').toLowerCase();
     const text = (q.q || '').trim().toLowerCase();
 
-    let all = await loadBundles();
+    let all = await getCandidatePool();
     const facets = { states: count(all.map((c) => ({ k: c.state || 'Unknown' }))), regions: count(all.map((c) => ({ k: regionOf(c.state) }))) };
     all = all.filter((c) => {
       if (states.length && !states.includes(c.state || '')) return false;
@@ -169,20 +202,29 @@ r.get(
       }
       return true;
     });
+    // Sort cheaply on the bundles, then build the (more expensive) cards only for one page.
     const sort = q.sort || 'name';
-    const cards = all.map((c) => {
+    if (sort === 'projects') all = [...all].sort((a, b) => b.projects.length - a.projects.length);
+    else if (sort === 'experience') {
+      const yrs = new Map(all.map((c) => [c.id, experienceSummary(c).years]));
+      all = [...all].sort((a, b) => (yrs.get(b.id) || 0) - (yrs.get(a.id) || 0));
+    } else if (sort === 'recent') all = [...all].sort((a, b) => (b.education[0]?.graduationYear || 0) - (a.education[0]?.graduationYear || 0));
+    const pageSize = Math.min(100, Math.max(1, Number(q.pageSize) || 50));
+    const pages = Math.max(1, Math.ceil(all.length / pageSize));
+    const page = Math.min(pages, Math.max(1, Number(q.page) || 1));
+    const slice = all.slice((page - 1) * pageSize, page * pageSize);
+    const placements = await getPlacements(slice.map((c) => c.id), uid(req));
+    const cards = slice.map((c) => {
       const x = experienceSummary(c);
       return {
         ...candidateCard(c),
+        placement: placements.get(c.id),
         experienceYears: x.years,
         skillEvidence: skills.map((s) => ({ skill: s, demonstrated: collectSkillEvidence(c, s).some(isDemonstrated) })),
         hiddenSkillCount: detectHiddenSkills(c).length,
       };
     });
-    if (sort === 'projects') cards.sort((a, b) => b.projects - a.projects);
-    else if (sort === 'experience') cards.sort((a, b) => b.experienceYears - a.experienceYears);
-    else if (sort === 'recent') cards.sort((a, b) => (b.graduationYear || 0) - (a.graduationYear || 0));
-    res.json({ total: cards.length, candidates: cards, facets });
+    res.json({ total: all.length, page, pages, pageSize, candidates: cards, facets });
   })
 );
 
@@ -217,11 +259,21 @@ r.get(
     res.json({
       candidate: { ...c, email: undefined, resumeName: p?.resume_name || null, otherLinks: fromJson(p?.other_links, []), region: regionOf(c.state), experience: x },
       hiddenSkills: detectHiddenSkills(c),
+      placement: await getPlacement(c.id, me),
       matches: matches.map((m) => ({ ...parseMatchRow(m), shortlistName: m.shortlist_name, jdId: m.jd_id, jobTitle: fromJson<any>(m.requirements_snapshot, {}).jobTitle })),
       notes: notes.map((n) => ({ id: n.id, body: n.body, createdAt: n.created_at })),
       history: history.map((h) => ({ id: h.id, matchId: h.match_result_id, from: h.from_status, to: h.to_status, note: h.note, createdAt: h.created_at })),
       interviews: interviews.map(mapInterview),
     });
+  })
+);
+
+// GitHub evidence check: does each GitHub link exist, and do its languages match the claims?
+r.post(
+  '/candidates/:id/verify-links',
+  ah(async (req, res) => {
+    await assertCanView(req.params.id, uid(req));
+    res.json(await verifyCandidateLinks(req.params.id));
   })
 );
 
@@ -307,6 +359,7 @@ r.post(
   uploadJd.single('file'),
   ah(async (req, res) => {
     if (!req.file) throw new HttpError(400, 'Choose a PDF, DOCX or TXT file');
+    assertFileContent(req.file.originalname, req.file.buffer);
     let text = '';
     try {
       text = (await extractText(req.file.buffer, req.file.originalname)).replace(/\u0000/g, '').trim();
@@ -451,6 +504,7 @@ r.get(
     const rows = await db.all(`SELECT * FROM match_results WHERE shortlist_id = $1 ORDER BY eligible DESC, rank, score DESC`, [s.id]);
     const bundles = await loadBundles({ ids: rows.map((r) => r.candidate_id), includeHidden: true });
     const byId = new Map(bundles.map((b) => [b.id, b]));
+    const placements = await getPlacements(bundles.map((b) => b.id), uid(req));
     const entries = rows
       .filter((r) => byId.has(r.candidate_id))
       .map((r) => {
@@ -460,7 +514,7 @@ r.get(
         const pref = m.requirements.filter((x) => x.priority === 'preferred' && x.status !== 'review');
         return {
           ...m,
-          candidate: { ...candidateCard(c), experienceYears: experienceSummary(c).years },
+          candidate: { ...candidateCard(c), experienceYears: experienceSummary(c).years, placement: placements.get(c.id) },
           mandatory: { met: mand.filter((x) => x.satisfied).length, total: mand.length },
           preferred: { met: pref.filter((x) => x.satisfied).length, total: pref.length },
           missing: m.requirements.filter((x) => !x.satisfied && x.status !== 'review').map((x) => ({ label: x.label, priority: x.priority })),
@@ -516,7 +570,7 @@ const interviewSchema = z.object({
   time: z.union([z.literal(''), z.string().regex(/^\d{2}:\d{2}$/, 'Pick a time')]).optional(),
   durationMin: z.coerce.number().int().min(10).max(480).default(45),
   mode: z.enum(['video', 'phone', 'onsite']).default('video'),
-  meetingLink: z.union([z.literal(''), z.string().trim().url('Enter a valid meeting link')]).optional(),
+  meetingLink: z.union([z.literal(''), z.string().trim().max(500).url('Enter a valid meeting link')]).optional(),
   location: z.string().trim().max(200).optional(),
   message: z.string().trim().max(1000).optional(),
 });
@@ -609,6 +663,7 @@ r.patch(
     }
     if (b.feedback && b.feedback !== i.feedback) await logActivity(me, 'interview', `Added interview feedback for ${mr.candidate_name}`);
     const out = await db.get(`SELECT * FROM interviews WHERE id = $1`, [i.id]);
+    if (!out) throw new HttpError(404, 'Interview not found');
     res.json({ interview: { ...mapInterview(out), feedback: out.feedback, rating: out.rating } });
   })
 );
@@ -641,7 +696,7 @@ r.post(
         answer = `${eligible.length} candidate${eligible.length === 1 ? '' : 's'} satisfy every mandatory requirement of "${shortlist.jd_title}" (${shortlist.total_screened} screened).`;
       }
     } else {
-      let pool = await loadBundles();
+      let pool: CandidateBundle[] = await getCandidatePool();
       if (shortlist && b.shortlistId) pool = pool.filter((c) => matchMap.has(c.id));
       const hits = applyFilters(pool, filters);
       results = hits;

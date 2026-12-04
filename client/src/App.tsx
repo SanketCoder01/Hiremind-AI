@@ -18,6 +18,8 @@ import { CandidateDatabase, CandidateDetail } from './pages/recruiter/CandidateP
 import { ActivityPage, AssistantPage, ComparePage, InterviewsPage, RecruiterProfile, RecruiterSettings } from './pages/recruiter/ToolPages';
 import { MessagesPage, NotificationsPage } from './pages/CommonPages';
 import { ClickSpark, SmoothScroll } from './components/fx/interactive';
+import AdminPanel from './pages/admin/AdminPanel';
+import ShortlistReport from './pages/recruiter/ShortlistReport';
 
 export default function App() {
   return (
@@ -46,6 +48,11 @@ export default function App() {
                 <Route path="reset-password" element={<ResetPassword />} />
                 <Route path="verify-email" element={<VerifyEmail />} />
                 <Route path="dashboard" element={<RoleRedirect />} />
+
+                {/* Private admin panel: not linked anywhere, protected by ADMIN_KEY. */}
+                <Route path="admin-hiremind" element={<AdminPanel />} />
+                {/* Printable shortlist report (full page, no sidebar). */}
+                <Route path="recruiter/shortlists/:id/report" element={<ShortlistReport />} />
 
                 <Route path="candidate" element={<RequireRole role="candidate" />}>
                   <Route index element={<CandidateOverview />} />

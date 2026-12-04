@@ -6,18 +6,21 @@ import { Button, IconButton } from '../../components/ui/Button';
 import { Select, Switch, TagInput, Textarea } from '../../components/ui/Field';
 import { useConfirm, useToast } from '../../components/ui/Overlay';
 import { AnimatedList, PageTransition, SpotlightCard } from '../../components/fx';
-import { CandidateMini, HiddenSkillsList, PipelineBadge, RequirementResultRow, SkillChips } from '../../components/shared';
+import { CandidateMini, HiddenSkillsList, LinkCheckBadge, PipelineBadge, PlacementBadge, RequirementResultRow, SkillChips } from '../../components/shared';
 import { MessageCandidateModal } from '../CommonPages';
 import { InterviewModal, StatusActions } from './pipeline';
 import { api, ApiError } from '../../lib/api';
 import { useApi, useDocumentTitle, useFreshIds, useMeta } from '../../lib/hooks';
 import { useLiveEvent } from '../../lib/realtime';
 import { cn, fmtMonth, pluralize, STATUS_LABEL, timeAgo, modeLabel } from '../../lib/utils';
-import type { CandidateCardData, HiddenSkill, Interview, MatchEntry, PipelineStatus } from '../../lib/types';
+import type { CandidateCardData, HiddenSkill, Interview, LinkCheck, MatchEntry, PipelineStatus, PlacementInfo } from '../../lib/types';
 
 type Card2 = CandidateCardData & { experienceYears: number; skillEvidence: { skill: string; demonstrated: boolean }[]; hiddenSkillCount: number; hasResume?: boolean };
 interface DbData {
   total: number;
+  page: number;
+  pages: number;
+  pageSize: number;
   candidates: Card2[];
   facets: { states: { name: string; value: number }[]; regions: { name: string; value: number }[] };
 }
@@ -44,10 +47,11 @@ export function CandidateDatabase() {
     const val = Array.isArray(v) ? v.join(',') : v;
     if (val) p.set(k, val);
     else p.delete(k);
+    if (k !== 'page') p.delete('page'); // a new filter starts again at page 1
     setParams(p, { replace: true });
   };
   const clearAll = () => setParams(new URLSearchParams(), { replace: true });
-  const active = [...params.keys()].filter((k) => k !== 'sort').length;
+  const active = [...params.keys()].filter((k) => k !== 'sort' && k !== 'page').length;
   const skillsSel = list('skills');
 
   const filters = (
@@ -155,6 +159,24 @@ export function CandidateDatabase() {
               ))}
             </AnimatedList>
           )}
+          {data && data.pages > 1 && (
+            <div className="mt-5 flex flex-wrap items-center justify-between gap-3 text-[13.5px] text-muted">
+              <span>
+                Showing {(data.page - 1) * data.pageSize + 1}–{Math.min(data.page * data.pageSize, data.total)} of {data.total}
+              </span>
+              <div className="flex items-center gap-2">
+                <Button variant="secondary" size="sm" disabled={data.page <= 1} onClick={() => (setParam('page', String(data.page - 1)), window.scrollTo({ top: 0, behavior: 'smooth' }))}>
+                  Previous
+                </Button>
+                <span className="tabular-nums">
+                  Page {data.page} of {data.pages}
+                </span>
+                <Button variant="secondary" size="sm" disabled={data.page >= data.pages} onClick={() => (setParam('page', String(data.page + 1)), window.scrollTo({ top: 0, behavior: 'smooth' }))}>
+                  Next
+                </Button>
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </PageTransition>
@@ -166,16 +188,18 @@ interface Detail {
   candidate: {
     id: string; fullName: string; headline?: string | null; summary?: string | null; city?: string | null; state?: string | null; region: string; avatarPath?: string | null;
     githubUrl?: string | null; linkedinUrl?: string | null; portfolioUrl?: string | null; otherLinks: { label: string; url: string }[]; resumeName: string | null; resumeText?: string | null;
+    githubCheck?: LinkCheck | null;
     employmentStatus?: string | null;
     skills: { id: string; name: string; category: string; proficiency: string; years: number }[];
     education: { id: string; degree: string; specialization?: string | null; institution: string; university?: string | null; startYear?: number | null; graduationYear?: number | null; score?: string | null; coursework?: string | null }[];
-    projects: { id: string; title: string; description: string; technologies: string[]; startDate?: string | null; endDate?: string | null; githubUrl?: string | null; liveUrl?: string | null; demoUrl?: string | null }[];
+    projects: { id: string; title: string; description: string; technologies: string[]; startDate?: string | null; endDate?: string | null; githubUrl?: string | null; liveUrl?: string | null; demoUrl?: string | null; linkCheck?: LinkCheck | null }[];
     internships: { id: string; organization: string; role: string; kind: string; startDate?: string | null; endDate?: string | null; responsibilities?: string | null; technologies: string[]; achievements?: string | null; links: string[] }[];
     certifications: { id: string; name: string; issuer: string; issueDate?: string | null; credentialId?: string | null; verificationUrl?: string | null }[];
     preferences: { preferredStates: string[]; preferredCities: string[]; workModes: string[]; jobTypes: string[]; openToRelocate: boolean };
     experience: { years: number; internshipCount: number; internshipMonths: number; fullTimeMonths: number };
   };
   hiddenSkills: HiddenSkill[];
+  placement?: PlacementInfo;
   matches: (MatchEntry & { shortlistName: string; jdId: string; jobTitle: string })[];
   notes: { id: string; body: string; createdAt: string }[];
   history: { id: string; matchId: string; from: PipelineStatus | null; to: PipelineStatus; note: string | null; createdAt: string }[];
@@ -203,6 +227,7 @@ export function CandidateDetail() {
   const [invite, setInvite] = useState(false);
   const [note, setNote] = useState('');
   const [savingNote, setSavingNote] = useState(false);
+  const [verifying, setVerifying] = useState(false);
   const match = useMemo(() => data?.matches.find((m) => m.id === matchId) || data?.matches[0] || null, [data, matchId]);
   useEffect(() => {
     if (data && !data.matches.length) setTab('profile');
@@ -238,6 +263,21 @@ export function CandidateDetail() {
     await api.del(`/recruiter/notes/${nid}`);
     setData((d) => (d ? { ...d, notes: d.notes.filter((n) => n.id !== nid) } : d));
   };
+  const verifyLinks = async () => {
+    setVerifying(true);
+    try {
+      const r = await api.post<{ profile: LinkCheck | null; projects: Record<string, LinkCheck> }>(`/recruiter/candidates/${c.id}/verify-links`);
+      const all = [r.profile, ...Object.values(r.projects)].filter(Boolean) as LinkCheck[];
+      const ok = all.filter((x) => x.status === 'verified' || x.status === 'reachable').length;
+      if (!all.length) toast.info('No links to check', 'This candidate has not added GitHub or project links.');
+      else toast.success('Links checked', `${ok} of ${all.length} link${all.length === 1 ? '' : 's'} verified.`);
+      reload();
+    } catch (e) {
+      toast.error('Could not check links', (e as ApiError).message);
+    } finally {
+      setVerifying(false);
+    }
+  };
   const openInterview = data.interviews.find((i) => i.matchId === match?.id && ['invited', 'scheduled'].includes(i.status));
 
   return (
@@ -248,6 +288,7 @@ export function CandidateDetail() {
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <h1 className="text-[26px] font-semibold">{c.fullName}</h1>
+              <PlacementBadge p={data.placement} />
             </div>
             <p className="text-[14.5px] text-body">{c.headline || c.employmentStatus || 'Candidate'}</p>
             <p className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px] text-muted">
@@ -256,6 +297,7 @@ export function CandidateDetail() {
             </p>
             <div className="mt-3 flex flex-wrap gap-2">
               <Ext href={c.githubUrl} icon={<Github />} label="GitHub" />
+              {c.githubUrl && c.githubCheck && <LinkCheckBadge check={c.githubCheck} />}
               <Ext href={c.linkedinUrl} icon={<Linkedin />} label="LinkedIn" />
               <Ext href={c.portfolioUrl} icon={<Globe />} label="Portfolio" />
               {c.otherLinks.map((l) => (
@@ -274,6 +316,9 @@ export function CandidateDetail() {
             </Button>
             <Button variant="secondary" icon={<HelpCircle className="size-4" />} onClick={() => setMsg('info_request')}>
               Request information
+            </Button>
+            <Button variant="secondary" icon={<Github className="size-4" />} loading={verifying} onClick={verifyLinks}>
+              Verify GitHub links
             </Button>
           </div>
         </div>
@@ -303,7 +348,7 @@ export function CandidateDetail() {
                 </p>
               )}
             </div>
-            <StatusActions matchId={match.id} status={match.status} candidateName={c.fullName} onChanged={reload} onInvite={() => setInvite(true)} />
+            <StatusActions matchId={match.id} status={match.status} candidateName={c.fullName} onChanged={reload} onInvite={() => setInvite(true)} placement={data.placement} />
           </div>
         )}
       </Card>
@@ -442,10 +487,15 @@ function ProfileView({ d }: { d: Detail }) {
                   <SkillChips skills={p.technologies} max={12} />
                 </div>
                 <div className="mt-2 flex flex-wrap gap-2">
-                  <Ext href={p.githubUrl} icon={<Github />} label="Repository (not verified)" />
+                  <Ext href={p.githubUrl} icon={<Github />} label="Repository" />
                   <Ext href={p.liveUrl} icon={<Globe />} label="Live" />
                   <Ext href={p.demoUrl} icon={<Globe />} label="Demo" />
                 </div>
+                {(p.githubUrl || p.liveUrl || p.demoUrl) && (
+                  <div className="mt-2">
+                    <LinkCheckBadge check={p.linkCheck} detail />
+                  </div>
+                )}
               </li>
             ))}
             {!c.projects.length && <li className="p-5 text-[14px] text-muted">No projects added.</li>}

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
@@ -13,25 +14,77 @@ import candidateRoutes from './routes/candidate.js';
 import recruiterRoutes from './routes/recruiter.js';
 import { notificationsRouter, publicRouter } from './routes/common.js';
 import messageRoutes from './routes/messages.js';
+import adminRoutes from './routes/admin.js';
 
 export function createApp() {
   const app = express();
   app.disable('x-powered-by');
-  app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
-  app.use(cors({ origin: config.clientUrl, credentials: false }));
+  // Behind a reverse proxy / load balancer (Render, Railway, Nginx…) set TRUST_PROXY=1 so rate
+  // limits see each visitor's real IP instead of the proxy's.
+  if (process.env.TRUST_PROXY) app.set('trust proxy', Number(process.env.TRUST_PROXY) || process.env.TRUST_PROXY);
+
+  // Security headers. The Content-Security-Policy matters when this server also serves the
+  // built website (production): it allows only this site, Supabase (auth, storage, realtime).
+  const sb = config.supabase.url ? new URL(config.supabase.url).origin : '';
+  const sbWs = sb.replace(/^http/, 'ws');
+  app.use(
+    helmet({
+      crossOriginResourcePolicy: { policy: 'cross-origin' },
+      contentSecurityPolicy: {
+        useDefaults: true,
+        directives: {
+          'default-src': ["'self'"],
+          'script-src': ["'self'"],
+          'style-src': ["'self'", "'unsafe-inline'"],
+          'img-src': ["'self'", 'data:', 'blob:', ...(sb ? [sb] : [])],
+          'font-src': ["'self'", 'data:'],
+          'connect-src': ["'self'", ...(sb ? [sb, sbWs] : [])],
+          'frame-ancestors': ["'none'"],
+          'object-src': ["'none'"],
+          'base-uri': ["'self'"],
+          'form-action': ["'self'"],
+        },
+      },
+      strictTransportSecurity: process.env.NODE_ENV === 'production' ? undefined : false,
+    })
+  );
+  // The website plus the Android / iOS app (Capacitor serves the app from these local origins).
+  const allowedOrigins = new Set([config.clientUrl, ...config.extraOrigins, 'https://localhost', 'capacitor://localhost', 'ionic://localhost']);
+  if (process.env.NODE_ENV !== 'production') allowedOrigins.add('http://localhost');
+  app.use(cors({ origin: (o, cb) => cb(null, !o || allowedOrigins.has(o) ? o || true : false), credentials: false }));
   app.use(express.json({ limit: '1mb' }));
 
-  // Sign-in / sign-up are rate-limited by Supabase Auth itself. Here we only guard against abuse with a
-  // generous per-IP limit; health and the public config endpoint (polled while the server starts) are exempt.
+  // Rate limits are counted per signed-in user (hash of their token) and per IP for anonymous
+  // requests, so many students on one college Wi-Fi do not share a single limit.
+  const who = (req: Request) => {
+    const h = req.headers.authorization || '';
+    return h.startsWith('Bearer ') ? 'u:' + crypto.createHash('sha256').update(h.slice(7)).digest('hex').slice(0, 32) : 'ip:' + (req.ip || 'unknown');
+  };
+  const limiter = (windowMs: number, limit: number, message: string) =>
+    rateLimit({ windowMs, limit, standardHeaders: 'draft-7', legacyHeaders: false, keyGenerator: who, message: { error: message } });
+
+  // General limit; health and the public config endpoint (polled while the server starts) are exempt.
   const apiLimiter = rateLimit({
     windowMs: 60 * 1000,
     limit: 600,
     standardHeaders: 'draft-7',
     legacyHeaders: false,
+    keyGenerator: who,
     skip: (req) => req.path === '/health' || req.path === '/auth/config',
     message: { error: 'Too many requests. Please wait a moment and try again.' },
   });
   app.use('/api', apiLimiter);
+
+  // Tighter limits on expensive or abusable actions.
+  const busy = 'You are doing that too often. Please wait a minute and try again.';
+  app.post(/^\/api\/recruiter\/jds\/[^/]+\/(match|analyze)$/, limiter(60_000, 20, busy));
+  app.post('/api/recruiter/assistant', limiter(60_000, 30, busy));
+  app.post(['/api/recruiter/compare', '/api/recruiter/compare/narrative'], limiter(60_000, 30, busy));
+  app.post([/^\/api\/recruiter\/candidates\/[^/]+\/verify-links$/, '/api/candidate/verify-links'], limiter(10 * 60_000, 10, 'Links can be checked 10 times per 10 minutes. Please try again later.'));
+  app.post(['/api/candidate/resume', '/api/candidate/avatar', '/api/recruiter/jds/upload', '/api/recruiter/avatar'], limiter(10 * 60_000, 30, 'Too many uploads. Please wait a few minutes.'));
+  app.post('/api/candidate/resume/autofill/apply', limiter(10 * 60_000, 20, busy));
+  app.post(/^\/api\/messages\//, limiter(60_000, 60, 'You are sending messages too quickly. Please slow down.'));
+  app.post('/api/contact', rateLimit({ windowMs: 10 * 60_000, limit: 5, standardHeaders: 'draft-7', legacyHeaders: false, message: { error: 'Too many messages. Please try again later.' } }));
 
   // Until the Supabase connection is ready, explain why instead of failing silently.
   app.use('/api', (req, res, next) => {
@@ -44,6 +97,7 @@ export function createApp() {
   app.use('/api/recruiter', recruiterRoutes);
   app.use('/api/notifications', notificationsRouter);
   app.use('/api/messages', messageRoutes);
+  app.use('/api/admin', adminRoutes);
   app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));
 
   // Serve the built client in production (npm run build in /client).
