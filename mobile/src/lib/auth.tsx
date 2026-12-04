@@ -140,7 +140,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           email: d.email.trim().toLowerCase(),
           password: d.password,
           options: {
-            emailRedirectTo: `${siteUrl()}/verify-email`,
+            emailRedirectTo: `${siteUrl()}/verify-email?app=1`,
             data: { full_name: d.fullName.trim(), role: d.role, company: d.company?.trim() || null, designation: d.designation?.trim() || null },
           },
         });
@@ -164,12 +164,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       },
       async resendConfirmation(email) {
         const client = await getSupabase();
-        const { error } = await client.auth.resend({ type: 'signup', email: email.trim().toLowerCase(), options: { emailRedirectTo: `${siteUrl()}/verify-email` } });
+        const { error } = await client.auth.resend({ type: 'signup', email: email.trim().toLowerCase(), options: { emailRedirectTo: `${siteUrl()}/verify-email?app=1` } });
         if (error) throw authError(error);
       },
       async requestPasswordReset(email) {
         const client = await getSupabase();
-        const { error } = await client.auth.resetPasswordForEmail(email.trim().toLowerCase(), { redirectTo: `${siteUrl()}/reset-password` });
+        const { error } = await client.auth.resetPasswordForEmail(email.trim().toLowerCase(), { redirectTo: `${siteUrl()}/reset-password?app=1` });
         if (error) throw authError(error);
       },
       async updatePassword(password) {

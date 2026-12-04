@@ -368,6 +368,7 @@ export function ResetPassword() {
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [hasSession, setHasSession] = useState<boolean | null>(null);
+  const [doneForApp, setDoneForApp] = useState(false);
   const urlError = new URLSearchParams(window.location.hash.slice(1)).get('error_description') || new URLSearchParams(window.location.search).get('error_description');
   useEffect(() => {
     if (!supabase) return;
@@ -387,6 +388,10 @@ export function ResetPassword() {
     setBusy(true);
     try {
       await updatePassword(pw);
+      if (fromApp()) {
+        setDoneForApp(true);
+        return;
+      }
       toast.success('Password updated', 'You are signed in with your new password.');
       nav('/dashboard', { replace: true });
     } catch (err) {
@@ -395,6 +400,14 @@ export function ResetPassword() {
       setBusy(false);
     }
   };
+  if (doneForApp)
+    return (
+      <AuthShell title="Password changed">
+        <div className="rounded-2xl border border-line bg-mist/60 p-6">
+          <OpenAppCard title="Your password is changed" text="Go back to the Hiremind AI app and log in with your new password." path="login?reset=1" />
+        </div>
+      </AuthShell>
+    );
   if (loading || hasSession === null)
     return (
       <AuthShell title="Choose a new password">
@@ -428,6 +441,30 @@ export function ResetPassword() {
 }
 
 /** Supabase redirects here after the user clicks the sign-up confirmation link. */
+// ---------- Back to the mobile app (links sent from the Hiremind AI app carry ?app=1) ----------
+const fromApp = () => new URLSearchParams(window.location.search).get('app') === '1';
+function openApp(path: string) {
+  const android = /android/i.test(navigator.userAgent);
+  window.location.href = android ? `intent://${path}#Intent;scheme=hiremind;package=com.hiremind.ai;end` : `hiremind://${path}`;
+}
+function OpenAppCard({ title, text, path }: { title: string; text: string; path: string }) {
+  useEffect(() => {
+    const t = setTimeout(() => openApp(path), 900);
+    return () => clearTimeout(t);
+  }, [path]);
+  return (
+    <>
+      <CheckCircle2 className="size-7 text-brand-600" />
+      <p className="mt-3 text-[17px] font-semibold text-ink">{title}</p>
+      <p className="mt-1 text-[14px] text-muted">{text}</p>
+      <Button className="mt-5 w-full" size="lg" onClick={() => openApp(path)}>
+        Open Hiremind AI app
+      </Button>
+      <p className="mt-3 text-[12.5px] text-muted">Not on your phone? You can also log in on this website.</p>
+    </>
+  );
+}
+
 export function VerifyEmail() {
   useDocumentTitle('Verify email');
   const { user, loading, refresh } = useAuth();
@@ -452,6 +489,8 @@ export function VerifyEmail() {
               Log in
             </Button>
           </>
+        ) : fromApp() && (user || (waited && !loading)) ? (
+          <OpenAppCard title="Your email is verified" text="Go back to the Hiremind AI app and log in with your email and password." path="login?verified=1" />
         ) : user ? (
           <>
             <CheckCircle2 className="size-7 text-brand-600" />

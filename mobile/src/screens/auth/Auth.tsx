@@ -5,7 +5,7 @@ import { ArrowRight, Briefcase, GraduationCap, Mail, Lock, User as UserIcon, Bui
 import { useAuth } from '../../lib/auth';
 import { useNav, type Params } from '../../lib/nav';
 import { errMsg, ApiError } from '../../lib/api';
-import { haptic } from '../../lib/env';
+import { haptic, isNative } from '../../lib/env';
 import { cn } from '../../lib/utils';
 import type { Role } from '../../lib/types';
 import { Button } from '../../ui/core';
@@ -13,7 +13,8 @@ import { Input, Segmented } from '../../ui/Form';
 import { Screen } from '../../ui/Screen';
 import { AppMark, Wordmark } from '../../ui/Brand';
 import { useToast } from '../../ui/Sheet';
-import { forgetLogin, getSavedLogin, saveLogin, type SavedLogin } from '../../lib/credentials';
+import { forgetLogin, getSavedEmail, getSavedLogin, saveLogin, type SavedLogin } from '../../lib/credentials';
+import { takeLastDeepLink, useDeepLink, type DeepLink } from '../../lib/deeplink';
 import { Avatar } from '../../ui/core';
 
 const OB_KEY = 'hiremind-onboarded';
@@ -190,17 +191,28 @@ function Welcome() {
   const { login } = useAuth();
   const toast = useToast();
   const [role, setRole] = useState<Role | null>(null);
-  const [saved, setSaved] = useState<SavedLogin | null>(null);
+  const [saved, setSaved] = useState<SavedLogin | null>(() => {
+    const e = getSavedEmail();
+    return e ? { ...e, password: '' } : null;
+  });
   const [busy, setBusy] = useState(false);
   useEffect(() => {
-    getSavedLogin().then(setSaved);
-  }, []);
+    getSavedLogin().then((s) => s && setSaved(s));
+    const l = takeLastDeepLink();
+    if (l) openFromLink(l);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const openFromLink = (l: DeepLink) => nav.push('login', { role: saved?.role || 'candidate', email: saved?.email, notice: l.reset ? 'reset' : 'verified' });
+  useDeepLink(openFromLink);
   const quick = async () => {
     if (!saved) return;
-    if (!saved.password) return nav.push('login', { role: saved.role, email: saved.email });
     setBusy(true);
+    const full = saved.password ? saved : await getSavedLogin();
+    if (!full?.password) {
+      setBusy(false);
+      return nav.push('login', { role: saved.role, email: saved.email });
+    }
     try {
-      await login(saved.email, saved.password);
+      await login(full.email, full.password);
       haptic('success');
     } catch (e) {
       toast.error('Could not sign in', errMsg(e));
@@ -278,13 +290,13 @@ function Login({ params }: { params: Params }) {
   const { login, resendConfirmation } = useAuth();
   const toast = useToast();
   const [role, setRole] = useState<Role>(params.role || 'candidate');
-  const [email, setEmail] = useState(params.email || '');
+  const [email, setEmail] = useState<string>(params.email || getSavedEmail()?.email || '');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [unconfirmed, setUnconfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [remember, setRemember] = useState(true);
-  const [hasSaved, setHasSaved] = useState(false);
+  const [hasSaved, setHasSaved] = useState(() => !!getSavedEmail());
   useEffect(() => {
     getSavedLogin().then((s) => {
       if (!s) return;
@@ -305,8 +317,11 @@ function Login({ params }: { params: Params }) {
     setBusy(true);
     try {
       const u = await login(email, password);
-      if (remember) await saveLogin({ email: email.trim().toLowerCase(), password, role: u.role });
-      else await forgetLogin();
+      if (remember) {
+        const saved = await saveLogin({ email: email.trim().toLowerCase(), password, role: u.role });
+        if (saved === 'full') toast.success('Login saved on this phone ✓', 'Next time just tap “Continue”.');
+        else if (isNative) toast.info('Only your email was saved', 'This phone did not allow saving the password securely.');
+      } else await forgetLogin();
       haptic('success');
       if (u.role !== role) toast.info(`Signed in as ${u.role === 'recruiter' ? 'a recruiter' : 'a candidate'}`, 'This account is registered with that role.');
     } catch (e) {
@@ -325,6 +340,11 @@ function Login({ params }: { params: Params }) {
           <div className="mb-5 inline-flex overflow-hidden rounded-2xl shadow-[0_12px_30px_-12px_rgba(23,103,240,.5)]">
             <AppMark size={52} />
           </div>
+          {params.notice && (
+            <motion.div initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} className="mb-4 flex items-center gap-2 rounded-2xl bg-good-50 px-4 py-3 text-[14px] font-semibold text-good">
+              <CheckCircle2 className="size-5" /> {params.notice === 'reset' ? 'Password changed — log in with your new password.' : 'Email verified — you can log in now.'}
+            </motion.div>
+          )}
           <h1 className="text-[30px] font-bold leading-tight tracking-tight text-ink">Welcome back</h1>
           <p className="mt-1.5 text-[15px] text-muted">Log in to continue to your {role === 'recruiter' ? 'recruiter' : 'candidate'} dashboard.</p>
         </div>
@@ -498,10 +518,12 @@ function Signup({ params }: { params: Params }) {
 // ---------------------------------------------------------------- Forgot password
 function Forgot({ params }: { params: Params }) {
   const { requestPasswordReset } = useAuth();
+  const nav = useNav();
   const [email, setEmail] = useState(params.email || '');
   const [sent, setSent] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  useDeepLink((l) => nav.replace('login', { email, notice: l.reset ? 'reset' : 'verified' }));
   const submit = async () => {
     if (!/^\S+@\S+\.\S+$/.test(email.trim())) return setError('Enter a valid email address');
     setBusy(true);
@@ -550,6 +572,7 @@ function CheckEmail({ params }: { params: Params }) {
   const nav = useNav();
   const { resendConfirmation } = useAuth();
   const toast = useToast();
+  useDeepLink((l) => nav.replace('login', { role: params.role, email: params.email, notice: l.reset ? 'reset' : 'verified' }));
   const [cool, setCool] = useState(60);
   useEffect(() => {
     if (cool <= 0) return;
