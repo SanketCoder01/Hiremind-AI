@@ -21,7 +21,7 @@ export function getSupabase(): Promise<SupabaseClient> {
   if (client) return Promise.resolve(client);
   if (!pending) {
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 10000);
+    const timer = setTimeout(() => ctrl.abort(), 75000);
     pending = fetch(apiUrl('/api/auth/config'), { signal: ctrl.signal })
       .catch(() => {
         throw new Error(`Cannot reach the Hiremind server${API_BASE ? ` at ${API_BASE}` : ''}. Check that the server is running and that this phone can reach it.`);

@@ -49,8 +49,8 @@ export function createApp() {
     })
   );
   // The website plus the Android / iOS app (Capacitor serves the app from these local origins).
-  const allowedOrigins = new Set([config.clientUrl, ...config.extraOrigins, 'https://localhost', 'capacitor://localhost', 'ionic://localhost']);
-  if (process.env.NODE_ENV !== 'production') allowedOrigins.add('http://localhost');
+  // The API uses bearer tokens (no cookies), so allowing the app's local origins is safe.
+  const allowedOrigins = new Set([config.clientUrl, ...config.extraOrigins, 'https://localhost', 'http://localhost', 'capacitor://localhost', 'ionic://localhost']);
   app.use(cors({ origin: (o, cb) => cb(null, !o || allowedOrigins.has(o) ? o || true : false), credentials: false }));
   app.use(express.json({ limit: '1mb' }));
 

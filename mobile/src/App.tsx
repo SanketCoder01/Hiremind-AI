@@ -60,6 +60,11 @@ function Root() {
 }
 
 function Splash() {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    const t = setTimeout(() => setSlow(true), 5000);
+    return () => clearTimeout(t);
+  }, []);
   return (
     <motion.div className="absolute inset-0 z-[300] flex flex-col items-center justify-center bg-white" exit={{ opacity: 0, scale: 1.04 }} transition={{ duration: 0.35 }}>
       <motion.div initial={{ scale: 0.7, opacity: 0, rotate: -8 }} animate={{ scale: 1, opacity: 1, rotate: 0 }} transition={{ type: 'spring', stiffness: 200, damping: 14 }} className="overflow-hidden rounded-[28px] shadow-[0_20px_50px_-15px_rgba(23,103,240,.55)]">
@@ -68,6 +73,11 @@ function Splash() {
       <motion.div initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.45, duration: 0.5 }} className="mt-7">
         <Wordmark size={34} tagline />
       </motion.div>
+      {slow && (
+        <motion.p initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} className="absolute bottom-[calc(max(env(safe-area-inset-bottom),28px)+28px)] px-8 text-center text-[13px] text-muted">
+          Waking up the server… this can take up to a minute the first time.
+        </motion.p>
+      )}
       <motion.div className="absolute bottom-[max(env(safe-area-inset-bottom),28px)] flex gap-1.5" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.8 }}>
         {[0, 1, 2].map((i) => (
           <motion.span key={i} className="size-2 rounded-full bg-blue" animate={{ opacity: [0.25, 1, 0.25], y: [0, -4, 0] }} transition={{ duration: 1, repeat: Infinity, delay: i * 0.15 }} />
