@@ -39,6 +39,24 @@ interface AuthCtx {
 
 const Ctx = createContext<AuthCtx | null>(null);
 
+// Last signed-in profile, so the app opens straight to Home while the server wakes up.
+const ME_KEY = 'hiremind-me';
+const readMe = (): { user: User; realtime: RealtimeConfig } | null => {
+  try {
+    return JSON.parse(localStorage.getItem(ME_KEY) || 'null');
+  } catch {
+    return null;
+  }
+};
+const writeMe = (v: { user: User; realtime: RealtimeConfig } | null) => {
+  try {
+    if (v) localStorage.setItem(ME_KEY, JSON.stringify(v));
+    else localStorage.removeItem(ME_KEY);
+  } catch {
+    /* ignore */
+  }
+};
+
 function authError(e: { message?: string; code?: string; status?: number } | null): ApiError {
   const m = e?.message || 'Authentication failed';
   if (/email not confirmed/i.test(m) || e?.code === 'email_not_confirmed') return new ApiError(403, 'Please confirm your email first — open the link we sent to your inbox.', { code: 'unconfirmed' });
@@ -64,11 +82,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         .then((r) => {
           setUser(r.user);
           setRealtime(r.realtime);
+          writeMe(r);
           return r.user;
         })
         .catch((e) => {
           if (e instanceof ApiError && e.status === 401) {
             setUser(null);
+            writeMe(null);
             return null;
           }
           throw e;
@@ -90,10 +110,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           if (event === 'SIGNED_OUT' || !session) {
             setUser(null);
             setRealtime(null);
+            writeMe(null);
           } else if (event === 'USER_UPDATED') setTimeout(() => loadMe().catch(() => undefined), 0);
         });
         unsub = () => data.subscription.unsubscribe();
         const { data: s } = await client.auth.getSession();
+        const cached = readMe();
+        if (s.session && cached?.user?.id === s.session.user.id) {
+          // Open instantly with the saved profile; refresh it (and check the session) in the background.
+          setUser(cached.user);
+          setRealtime(cached.realtime);
+          setLoading(false);
+          loadMe().catch(() => undefined);
+          return;
+        }
         if (s.session) await loadMe().catch((e) => setOffline(e instanceof ApiError && e.status === 0 ? e.message : null));
         setLoading(false);
       })
@@ -106,6 +136,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       getSupabase()
         .then((c) => c.auth.signOut({ scope: 'local' }))
         .catch(() => undefined);
+      writeMe(null);
       setUser(null);
     });
     return () => {
@@ -156,6 +187,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         await unregisterPush().catch(() => undefined);
         const client = await getSupabase();
         await client.auth.signOut({ scope: 'local' });
+        writeMe(null);
         setUser(null);
         setRealtime(null);
       },

@@ -16,9 +16,38 @@ export const NOT_CONNECTED = API_BASE
 
 let client: SupabaseClient | null = null;
 let pending: Promise<SupabaseClient> | null = null;
+const CFG_KEY = 'hiremind-auth-config';
+
+function makeClient(c: Cfg) {
+  client = createClient(c.supabaseUrl, c.supabasePublishableKey, {
+    auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, flowType: 'implicit', storageKey: 'hiremind-app-auth' },
+    realtime: { params: { eventsPerSecond: 10 } },
+  });
+  return client;
+}
+
+/** Re-read the login settings in the background and keep them for the next launch. */
+function refreshConfig() {
+  fetch(apiUrl('/api/auth/config'))
+    .then((r) => (r.ok && (r.headers.get('content-type') || '').includes('json') ? r.json() : null))
+    .then((c: Cfg | null) => {
+      if (c?.supabaseUrl && c.supabasePublishableKey) localStorage.setItem(CFG_KEY, JSON.stringify(c));
+    })
+    .catch(() => undefined);
+}
 
 export function getSupabase(): Promise<SupabaseClient> {
   if (client) return Promise.resolve(client);
+  // Instant start: use the settings saved last time (no wait for a sleeping server).
+  try {
+    const cached = JSON.parse(localStorage.getItem(CFG_KEY) || 'null') as Cfg | null;
+    if (cached?.supabaseUrl && cached.supabasePublishableKey) {
+      refreshConfig();
+      return Promise.resolve(makeClient(cached));
+    }
+  } catch {
+    /* ignore */
+  }
   if (!pending) {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 75000);
@@ -35,11 +64,12 @@ export function getSupabase(): Promise<SupabaseClient> {
       })
       .then((c) => {
         if (!c.supabaseUrl || !c.supabasePublishableKey) throw new Error('Login is not configured on the server yet.');
-        client = createClient(c.supabaseUrl, c.supabasePublishableKey, {
-          auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, flowType: 'implicit', storageKey: 'hiremind-app-auth' },
-          realtime: { params: { eventsPerSecond: 10 } },
-        });
-        return client;
+        try {
+          localStorage.setItem(CFG_KEY, JSON.stringify(c));
+        } catch {
+          /* ignore */
+        }
+        return makeClient(c);
       })
       .catch((e) => {
         pending = null;

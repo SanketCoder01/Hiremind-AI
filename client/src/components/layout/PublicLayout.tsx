@@ -147,6 +147,7 @@ export function Footer() {
           ['Home', '/'],
           ['How it works', '/#how-it-works'],
           ['Features', '/#features'],
+          ['Download the app', '/#download'],
           ['About us', '/about'],
         ])}
         {col('Candidates', [

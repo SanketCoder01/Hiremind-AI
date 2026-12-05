@@ -104,6 +104,18 @@ export function createApp() {
   // Serve the built client in production (npm run build in /client).
   const dist = path.resolve(ROOT, '../client/dist');
   if (fs.existsSync(dist)) {
+    // Mobile app download: always the latest APK, never cached by the browser.
+    app.get('/downloads/hiremind-ai.apk', (_req, res) => {
+      const file = path.join(dist, 'downloads', 'hiremind-ai.apk');
+      if (!fs.existsSync(file)) return res.status(404).json({ error: 'The Android app is not available yet' });
+      res.setHeader('Cache-Control', 'no-cache');
+      res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+      res.download(file, 'HiremindAI.apk');
+    });
+    app.get('/downloads/app.json', (_req, res, next) => {
+      res.setHeader('Cache-Control', 'no-cache');
+      next();
+    });
     app.use(express.static(dist));
     app.get(/^\/(?!api).*/, (_req, res) => res.sendFile(path.join(dist, 'index.html')));
   }

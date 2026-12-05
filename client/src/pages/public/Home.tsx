@@ -9,6 +9,7 @@ import { Tabs } from '../../components/ui/Feedback';
 import { EvidenceTrace } from '../../components/illustrations/EvidenceTrace';
 import { api } from '../../lib/api';
 import { useDocumentTitle } from '../../lib/hooks';
+import { AppDownload } from '../../components/AppDownload';
 
 const candidateSteps = [
   { icon: <UserPlus />, title: 'Register', text: 'Create a free candidate account in under a minute.' },
@@ -35,6 +36,7 @@ export default function Home() {
       <ShortlistShowcase />
       <WhyDifferent />
       <Stats />
+      <AppDownload />
       <ClosingCta />
     </>
   );

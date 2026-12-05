@@ -30,7 +30,7 @@ function Root() {
   // Keep the animated splash up for a moment on launch, even when the session loads instantly.
   const [minSplash, setMinSplash] = useState(true);
   useEffect(() => {
-    const t = setTimeout(() => setMinSplash(false), 1500);
+    const t = setTimeout(() => setMinSplash(false), 1100);
     return () => clearTimeout(t);
   }, []);
   const showSplash = loading || minSplash;

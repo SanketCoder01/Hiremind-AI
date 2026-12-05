@@ -68,11 +68,19 @@ export async function ensureUserRow(au: AuthUser) {
   const db = await getDb();
   const existing = await db.get(`SELECT * FROM users WHERE id = $1`, [au.id]);
   const verified = au.email_confirmed_at ? 1 : 0;
+  const email = (au.email || `${au.id}@users.noreply`).toLowerCase();
+  // Supabase allows only one login per e-mail. Another row with this e-mail is left over from a login
+  // that was deleted in the Supabase dashboard (then signed up again) — remove it so the new account works.
+  const clearOrphans = async () => {
+    const out = await db.run(`DELETE FROM users WHERE email = $1 AND id <> $2`, [email, au.id]);
+    if (out.changes) console.warn(`[auth] removed ${out.changes} leftover account row(s) for ${email}`);
+  };
   if (existing) {
-    if (existing.email_verified !== verified || (au.email && existing.email !== au.email)) {
-      await db.run(`UPDATE users SET email_verified = $1, email = $2 WHERE id = $3`, [verified, au.email || existing.email, au.id]);
+    if (existing.email_verified !== verified || (au.email && existing.email !== email)) {
+      if (au.email && existing.email !== email) await clearOrphans();
+      await db.run(`UPDATE users SET email_verified = $1, email = $2 WHERE id = $3`, [verified, au.email ? email : existing.email, au.id]);
       existing.email_verified = verified;
-      existing.email = au.email || existing.email;
+      existing.email = au.email ? email : existing.email;
     }
     return existing;
   }
@@ -81,9 +89,10 @@ export async function ensureUserRow(au: AuthUser) {
   const role: 'candidate' | 'recruiter' = meta.role === 'recruiter' ? 'recruiter' : 'candidate';
   const fullName = String(meta.full_name || meta.name || (au.email || 'User').split('@')[0]).slice(0, 100);
   const ts = now();
+  await clearOrphans();
   await db.tx(async (t) => {
-    await t.run(`INSERT INTO users (id, email, role, full_name, email_verified, created_at, last_login_at) VALUES ($1,$2,$3,$4,$5,$6,$6) ON CONFLICT (id) DO NOTHING`, [
-      au.id, (au.email || `${au.id}@users.noreply`).toLowerCase(), role, fullName, verified, ts,
+    await t.run(`INSERT INTO users (id, email, role, full_name, email_verified, created_at, last_login_at) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (id) DO NOTHING`, [
+      au.id, email, role, fullName, verified, ts, ts,
     ]);
     if (role === 'candidate') {
       await t.run(`INSERT INTO candidate_profiles (user_id, country, visibility, notify_on_discovery, other_links, updated_at) VALUES ($1,'India','visible',1,'[]',$2) ON CONFLICT (user_id) DO NOTHING`, [au.id, ts]);
